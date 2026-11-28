@@ -153,33 +153,32 @@ export const headlines: Headline[] = [
   },
   {
     slug: 'hl1',
-    eyebrow: 'Para clínicas estéticas y de cirugía plástica',
+    eyebrow: 'Para clínicas de medicina estética y cirugía plástica',
     parts: [
-      { text: 'Vamos a ' },
-      { text: 'multiplicar los pacientes', accent: true },
-      { text: ' en tu clínica con un sistema de captación con IA. Sin que tengas que grabar más contenido ni invertir más plata en anuncios ⭣' },
+      { text: '40 consultas agendadas en 90 días', accent: true },
+      { text: ' con un sistema de IA que atrae, filtra y agenda pacientes ' },
+      { text: 'por vos', accent: true },
+      { text: ' ⭣' },
     ],
   },
   {
     slug: 'hl2',
-    eyebrow: 'Para clínicas estéticas y de cirugía plástica',
+    eyebrow: 'Para clínicas de medicina estética y cirugía plástica',
     parts: [
-      { text: 'En los próximos ' },
-      { text: '90 días', accent: true },
-      { text: ' vas a ' },
-      { text: 'triplicar los pacientes', accent: true },
-      { text: ' en tu clínica gracias a la inteligencia artificial, enterate cómo ⭣' },
+      { text: 'Tu clon con IA graba el contenido', accent: true },
+      { text: ' y un asistente agenda a tus pacientes por WhatsApp ' },
+      { text: 'mientras vos atendés', accent: true },
+      { text: ' ⭣' },
     ],
   },
   {
     slug: 'hl3',
-    eyebrow: 'Para clínicas estéticas y de cirugía plástica',
+    eyebrow: 'Para clínicas de medicina estética y cirugía plástica',
     parts: [
-      { text: 'Más pacientes calificados en menos de ' },
-      { text: '90 días', accent: true },
-      { text: ' con un sistema que funciona ' },
-      { text: '100% en automático con IA', accent: true },
-      { text: ', descubrí cómo ⭣' },
+      { text: 'Dejá de perder pacientes en el chat:', accent: true },
+      { text: ' un asistente con IA responde en segundos y ' },
+      { text: 'agenda por vos', accent: true },
+      { text: ' ⭣' },
     ],
   },
 ];
@@ -290,28 +289,37 @@ export const agencyPoints = [
 ];
 
 /* ---------------------------------------------------------------------------
- * Cómo trabajamos — los 90 días, con los pilares de la Oferta Espejo
+ * Cómo trabajamos — las 4 fases del Roadmap Clínicas de Notion
  * ------------------------------------------------------------------------- */
 export const process = [
   {
-    when: 'Mes 1',
-    pillar: 'Oferta y puesta a punto',
-    title: 'Armamos la base antes de invertir en anuncios',
-    text: 'Definimos qué tratamiento ofrecer, a quién y por qué elegirte a vos. Grabamos el material para tu clon y entrenamos al asistente con tus precios y preguntas reales. Antes de que hable con un paciente, lo probás vos.',
+    phase: 'Fase 1',
+    when: 'Semanas 1–2',
+    title: 'Onboarding y oferta',
+    text: 'Conocemos tu clínica, armamos tu oferta (qué tratamiento, para quién y por qué elegirte a vos) y relevamos tu historia y tu forma de hablar.',
   },
   {
-    when: 'Mes 2',
-    pillar: 'Avatar Estético + Cleo',
-    title: 'Empiezan a entrar las consultas',
-    text: 'Tu clon publica contenido y anuncios todas las semanas. Cleo, el asistente, responde en segundos por WhatsApp e Instagram, filtra a los curiosos y deja el turno en tu calendario.',
+    phase: 'Fase 2',
+    when: 'Semanas 2–4',
+    title: 'Construimos el sistema',
+    text: 'Creamos tu Avatar Estético y guionamos, grabamos y editamos los primeros creativos. Entrenamos a Cleo, armamos la Torre de Control con tu agenda y configuramos las campañas.',
   },
   {
-    when: 'Mes 3',
-    pillar: 'Torre de Control',
-    title: 'Medimos y ajustamos',
-    text: 'Todas las agendas en un solo lugar, recordatorios para que el paciente no falte y un tablero con cuántos escriben, cuántos agendan y cuántos llegan. Ajustamos lo que no rinde y reforzamos lo que funciona.',
+    phase: 'Fase 3',
+    when: 'Semanas 4–7',
+    title: 'Salimos a publicar',
+    text: 'Se publican contenido y anuncios, Cleo empieza a agendar y, con las métricas de las primeras semanas, producimos la siguiente tanda con lo que funcionó.',
+  },
+  {
+    phase: 'Fase 4',
+    when: 'Semana 7 en adelante',
+    title: 'Optimizamos cada semana',
+    text: 'Publicación continua, métricas todas las semanas y creativos nuevos en cada ciclo, para que la agenda siga llenándose.',
   },
 ];
+
+/** Debajo de la línea de tiempo: el seguimiento atraviesa las 4 fases. */
+export const processNote = 'En todas las fases tenés una reunión de seguimiento semanal con nosotros.';
 
 /* ---------------------------------------------------------------------------
  * Para quién es / para quién no es
@@ -350,7 +358,7 @@ export const faq = [
   },
   {
     q: '¿En cuánto tiempo empiezo a ver consultas?',
-    a: 'El primer mes armamos la oferta y el sistema. Las consultas empiezan a entrar en el segundo mes, y en el tercero el sistema ya corre a pleno.',
+    a: 'Las primeras cuatro semanas armamos la oferta y el sistema. Alrededor de la semana 4 sale publicado y ahí empiezan a entrar las consultas; desde entonces lo optimizamos semana a semana.',
   },
   {
     q: '¿Mi secretaria sigue haciendo falta?',
