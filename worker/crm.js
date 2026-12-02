@@ -481,9 +481,9 @@ async function preguntarIA(env, a, b) {
       max_output_tokens: 1000,
       instructions:
         'Sos el CRM de una agencia de marketing para profesionales de la salud. Te paso dos contactos del mismo cliente: ' +
-        'uno escribió por Instagram y otro por WhatsApp. Decidí si es la misma persona. Mirá el nombre, el usuario de ' +
-        'Instagram (suele tener apodos, diminutivos, números o el apellido pegado), las fechas (la misma persona suele ' +
-        'pasar de Instagram a WhatsApp en pocos días) y lo que respondió. Confianza "alta" solo si el nombre y el apellido ' +
+        'uno escribió por Instagram y otro por WhatsApp o reservó por Calendly (origen "calendly"). Decidí si es la misma ' +
+        'persona. Mirá el nombre, el usuario de Instagram (suele tener apodos, diminutivos, números, "dr"/"dra" o el apellido ' +
+        'pegado), las fechas (la misma persona suele pasar de Instagram a WhatsApp o a Calendly en pocas horas o días) y lo que respondió. Confianza "alta" solo si el nombre y el apellido ' +
         'coinciden de forma clara o hay un dato que lo confirma; un nombre de pila común solo no alcanza. Respondé en español, ' +
         'la razón en una oración.',
       input: JSON.stringify({ instagram: a, whatsapp: b }),
@@ -546,7 +546,7 @@ const resumen = (c) => ({
 export async function unificarPendientes(env) {
   const db = env.DB;
   const conIA = !!env.OPENAI_API_KEY;
-  const [igs, was, vistas] = (
+  const [igs, was, vistas, calendly] = (
     await db.batch([
       db.prepare(
         `SELECT p.id, b.* FROM crm_persona p
@@ -564,8 +564,19 @@ export async function unificarPendientes(env) {
            AND NOT EXISTS (SELECT 1 FROM crm_identidad t WHERE t.persona_id = p.id AND t.tipo = 'bot' AND t.valor LIKE 'ig:%')`
       ),
       db.prepare('SELECT a, b FROM crm_sugerencia'),
+      // Reservas de Calendly sin contacto del bot (Gravity: agendan desde el link que manda el DM).
+      db.prepare(
+        `SELECT p.id AS pid, p.cliente, c.nombre, c.creado, 'calendly' AS origen, 'reservó por Calendly' AS fase_txt,
+           c.creado AS ultimo_cliente_at, '{}' AS datos
+         FROM crm_persona p
+         JOIN crm_identidad i ON i.persona_id = p.id AND i.tipo = 'cita'
+         JOIN bot_cita c ON c.cliente = p.cliente AND c.id = i.valor AND c.origen = 'calendly'
+         WHERE p.unida_a IS NULL AND c.creado > datetime('now', '-90 days')
+           AND NOT EXISTS (SELECT 1 FROM crm_identidad t WHERE t.persona_id = p.id AND t.tipo = 'bot' AND t.valor LIKE 'ig:%')`
+      ),
     ])
   ).map((r) => r.results);
+  was.push(...calendly.filter((c) => !was.some((w) => w.pid === c.pid)));
   if (!igs.length) return;
   const ya = new Set(vistas.map((v) => v.a + '-' + v.b));
   let consultas = 0;
