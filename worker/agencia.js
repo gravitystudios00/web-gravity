@@ -1,0 +1,630 @@
+/**
+ * API del super panel (/admin/). Pide X-Admin-Key = ADMIN_KEY.
+ * Devuelve números ya calculados, listos para dibujar.
+ *
+ *   GET  /api/agencia/clientes      clientes y estado de las ingestas
+ *   GET  /api/agencia/resumen       cliente=all|slug: tarjetas, series, embudo corto, atención
+ *   GET  /api/agencia/bot           embudo por fase, dónde se quedan, canales, etiquetas, citas, anuncios
+ *   GET  /api/agencia/instagram     cuentas, publicaciones, trials por creativo, TikTok/YouTube
+ *   GET  /api/agencia/anuncios      semana=AAAA-MM-DD (lunes): una fila por creativo + bot
+ *   GET  /api/agencia/crm           lista de personas (q, estado, canal, temp, offset)
+ *   GET  /api/agencia/persona       id=: identidades, estado, línea de tiempo
+ *   GET  /api/agencia/sugerencias   posibles duplicados pendientes
+ *   POST /api/agencia/unir | separar | rechazar | estado | creativo | reconstruir
+ *
+ * desde/hasta: "YYYY-MM-DD HH:MM:SS" en UTC (el panel convierte desde la hora de Argentina).
+ */
+import { empty, json, readJson } from './util.js';
+import { mismaClave } from './recurso/admin.js';
+import { ESTADOS, datosPersona, recalcular, separar, unir, vincularWeb } from './crm.js';
+import { claveCreativo } from './ingesta.js';
+
+const FECHA_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+const DIA_RE = /^\d{4}-\d{2}-\d{2}$/;
+const AR = "'-3 hours'"; // los días del panel se cortan en hora de Argentina
+const utc = (d) => d.toISOString().replace('T', ' ').slice(0, 19);
+
+function rango(url) {
+  const p = url.searchParams;
+  const hasta = FECHA_RE.test(p.get('hasta') || '') ? p.get('hasta') : utc(new Date());
+  const desde = FECHA_RE.test(p.get('desde') || '') ? p.get('desde') : utc(new Date(Date.now() - 7 * 864e5));
+  const largo = new Date(hasta.replace(' ', 'T') + 'Z') - new Date(desde.replace(' ', 'T') + 'Z');
+  const antes = utc(new Date(new Date(desde.replace(' ', 'T') + 'Z').getTime() - largo));
+  return { desde, hasta, antes };
+}
+
+/** Condición "cliente = ?" o todos los clientes. */
+const porCliente = (cliente, col = 'cliente') =>
+  cliente && cliente !== 'all' ? { sql: ` AND ${col} = ?`, args: [cliente] } : { sql: '', args: [] };
+
+const todas = async (db, sql, ...args) => (await db.prepare(sql).bind(...args).all()).results;
+const una = (db, sql, ...args) => db.prepare(sql).bind(...args).first();
+
+export async function agencia(request, env, ctx, url) {
+  if (!env.ADMIN_KEY || !mismaClave(request.headers.get('X-Admin-Key') || '', env.ADMIN_KEY))
+    return json({ error: 'Clave incorrecta.' }, 401);
+  if (!env.DB) return json({ error: 'Sin base.' }, 500);
+  const db = env.DB;
+  const ruta = url.pathname.slice('/api/agencia/'.length);
+  const p = url.searchParams;
+  const cliente = /^[a-z0-9_]{1,30}$/.test(p.get('cliente') || '') ? p.get('cliente') : 'all';
+
+  try {
+    if (request.method === 'POST') return await acciones(ruta, request, env, ctx);
+    if (request.method !== 'GET') return empty(405);
+    if (ruta === 'clientes') return json(await clientes(db));
+    if (ruta === 'resumen') return json(await resumen(db, cliente, rango(url)));
+    if (ruta === 'bot') return json(await bot(db, cliente, rango(url)));
+    if (ruta === 'instagram') return json(await instagram(db, cliente, rango(url)));
+    if (ruta === 'anuncios') return json(await anuncios(db, cliente, p.get('semana')));
+    if (ruta === 'crm') return json(await crm(db, cliente, p));
+    if (ruta === 'persona') return json(await persona(db, Number(p.get('id'))));
+    if (ruta === 'sugerencias') return json(await sugerencias(db, cliente));
+    return empty(404);
+  } catch (e) {
+    console.log('agencia', ruta, e?.stack || e);
+    return json({ error: 'Error al leer los datos.' }, 500);
+  }
+}
+
+/* --- Clientes e ingestas ------------------------------------------------------------- */
+
+async function clientes(db) {
+  const lista = await todas(db, 'SELECT slug, nombre, zona, moneda, tiene, config FROM clientes ORDER BY orden');
+  const ingestas = await todas(db, 'SELECT clave, ultima, filas FROM ingestas ORDER BY clave');
+  return {
+    clientes: lista.map((c) => ({ ...c, tiene: JSON.parse(c.tiene), config: JSON.parse(c.config) })),
+    ingestas,
+    estados: ESTADOS,
+  };
+}
+
+/** Ingestas atrasadas: el bot cada 10 min (aviso a la hora), lo social una vez por día (aviso a las 30 h). */
+async function ingestasCaidas(db) {
+  const r = await todas(db, 'SELECT clave, ultima FROM ingestas');
+  const ahora = Date.now();
+  const caidas = [];
+  for (const g of [
+    { prefijo: 'bot:', horas: 1, nombre: 'Bots (servidor)' },
+    { prefijo: 'social:', horas: 30, nombre: 'Redes y anuncios' },
+  ]) {
+    const ult = r.filter((x) => x.clave.startsWith(g.prefijo)).map((x) => x.ultima).sort().pop();
+    if (!ult) caidas.push({ nombre: g.nombre, ultima: null });
+    else if (ahora - new Date(ult.replace(' ', 'T') + 'Z').getTime() > g.horas * 36e5) caidas.push({ nombre: g.nombre, ultima: ult });
+  }
+  return caidas;
+}
+
+/* --- Números de un período ---------------------------------------------------------- */
+
+async function numeros(db, cliente, desde, hasta) {
+  const c = porCliente(cliente);
+  const conv = await una(
+    db,
+    `SELECT COUNT(*) AS conversaciones,
+       SUM(fase >= COALESCE((SELECT json_extract(config, '$.calificado') FROM clientes k WHERE k.slug = b.cliente), 2)) AS calificados,
+       SUM(canal = 'ig') AS instagram
+     FROM bot_contacto b WHERE creado >= ? AND creado < ? AND etiquetas NOT LIKE '%"contacto_previo"%'${c.sql}`,
+    desde, hasta, ...c.args
+  );
+  const ag = await una(
+    db,
+    `SELECT (SELECT COUNT(*) FROM bot_contacto WHERE agendada_at >= ? AND agendada_at < ?${c.sql})
+          + (SELECT COUNT(*) FROM bot_cita WHERE origen = 'calendly' AND contacto IS NULL AND creado >= ? AND creado < ?${c.sql}) AS agendados,
+            (SELECT COUNT(*) FROM bot_cita WHERE estado <> 'cancelada' AND no_show = 0 AND inicio >= ? AND inicio < ?
+               AND inicio < datetime('now')${c.sql}) AS asistieron`,
+    desde, hasta, ...c.args, desde, hasta, ...c.args, desde, hasta, ...c.args
+  );
+  const gasto = await una(
+    db,
+    `SELECT SUM(gasto) AS gasto FROM ads_dia WHERE fecha >= date(?, ${AR}) AND fecha <= date(?, ${AR})${c.sql}`,
+    desde, hasta, ...c.args
+  );
+  // Seguidores netos: suma de seguidores nuevos por día (follower_count de la API).
+  const seg = await una(
+    db,
+    `SELECT SUM(seguidores_nuevos) AS netos, SUM(alcance) AS alcance, SUM(vistas) AS vistas FROM ig_dia
+     WHERE fecha >= date(?, ${AR}) AND fecha <= date(?, ${AR})${c.sql}`,
+    desde, hasta, ...c.args
+  );
+  const agendados = ag?.agendados || 0;
+  return {
+    conversaciones: conv?.conversaciones || 0,
+    calificados: conv?.calificados || 0,
+    instagram: conv?.instagram || 0,
+    agendados,
+    asistieron: ag?.asistieron || 0,
+    gasto: gasto?.gasto ?? null,
+    costo_agendado: gasto?.gasto && agendados ? gasto.gasto / agendados : null,
+    seguidores: seg?.netos ?? null,
+    alcance: seg?.alcance ?? null,
+    vistas: seg?.vistas ?? null,
+  };
+}
+
+/** Series diarias para las sparklines y el gráfico principal. */
+async function series(db, cliente, desde, hasta) {
+  const c = porCliente(cliente);
+  const dias = await todas(
+    db,
+    `WITH RECURSIVE d(dia) AS (SELECT date(?, ${AR}) UNION ALL SELECT date(dia, '+1 day') FROM d WHERE dia < date(?, ${AR}))
+     SELECT dia,
+       (SELECT COUNT(*) FROM bot_contacto WHERE date(creado, ${AR}) = dia AND etiquetas NOT LIKE '%"contacto_previo"%'${c.sql}) AS conversaciones,
+       (SELECT COUNT(*) FROM bot_contacto WHERE date(agendada_at, ${AR}) = dia${c.sql})
+         + (SELECT COUNT(*) FROM bot_cita WHERE origen = 'calendly' AND contacto IS NULL AND date(creado, ${AR}) = dia${c.sql}) AS agendados,
+       (SELECT SUM(gasto) FROM ads_dia WHERE fecha = dia${c.sql}) AS gasto,
+       (SELECT SUM(seguidores_nuevos) FROM ig_dia WHERE fecha = dia${c.sql}) AS seguidores
+     FROM d`,
+    desde, hasta, ...c.args, ...c.args, ...c.args, ...c.args, ...c.args
+  );
+  return dias;
+}
+
+/** Lo que pide acción ya. */
+async function atencion(db, cliente) {
+  const c = porCliente(cliente, 'p.cliente');
+  const esperando = await todas(
+    db,
+    `SELECT p.id, p.cliente, p.nombre, p.estado, b.ultimo_cliente_at, b.canal
+     FROM crm_persona p JOIN crm_identidad i ON i.persona_id = p.id AND i.tipo = 'bot'
+     JOIN bot_contacto b ON b.cliente = p.cliente AND b.contacto = i.valor
+     WHERE p.unida_a IS NULL AND p.temperatura = 'caliente' AND b.modo IN ('humano', 'listo')
+       AND b.ultimo_cliente_at > COALESCE(b.ultimo_humano_at, '') AND b.ultimo_cliente_at < datetime('now', '-2 hours')
+       AND b.ultimo_cliente_at > datetime('now', '-7 days')${c.sql}
+     ORDER BY b.ultimo_cliente_at LIMIT 20`,
+    ...c.args
+  );
+  const c2 = porCliente(cliente);
+  const sinConfirmar = await todas(
+    db,
+    `SELECT cliente, id, contacto, nombre, inicio, estado FROM bot_cita
+     WHERE estado IN ('reservada', 'recordada', 'avisada', 'sin_confirmar') AND origen <> 'calendly'
+       AND inicio > datetime('now') AND inicio < datetime('now', '+2 days')${c2.sql}
+     ORDER BY inicio LIMIT 20`,
+    ...c2.args
+  );
+  const listos = await todas(
+    db,
+    `SELECT id, cliente, nombre, ultima_actividad FROM crm_persona p
+     WHERE unida_a IS NULL AND estado = 'listo' AND ultima_actividad > datetime('now', '-14 days')${c.sql}
+     ORDER BY ultima_actividad DESC LIMIT 20`,
+    ...c.args
+  );
+  return { esperando, sin_confirmar: sinConfirmar, listos, ingestas: await ingestasCaidas(db) };
+}
+
+/** El creativo con más agendados (o resultados) de la última semana. */
+async function mejorCreativo(db, cliente) {
+  const r = await anuncios(db, cliente, null);
+  return r.filas.filter((f) => f.gasto || f.conversaciones).sort((a, b) => (b.agendados - a.agendados) || (b.resultados - a.resultados))[0] || null;
+}
+
+async function resumen(db, cliente, { desde, hasta, antes }) {
+  const base = {
+    actual: await numeros(db, cliente, desde, hasta),
+    anterior: await numeros(db, cliente, antes, desde),
+    series: await series(db, cliente, desde, hasta),
+    atencion: await atencion(db, cliente),
+  };
+  if (cliente !== 'all') return { ...base, mejor_creativo: await mejorCreativo(db, cliente) };
+  const lista = await todas(db, 'SELECT slug, nombre FROM clientes ORDER BY orden');
+  base.clientes = [];
+  for (const k of lista)
+    base.clientes.push({
+      ...k,
+      actual: await numeros(db, k.slug, desde, hasta),
+      anterior: await numeros(db, k.slug, antes, desde),
+      mejor_creativo: await mejorCreativo(db, k.slug),
+    });
+  return base;
+}
+
+/* --- Bot ------------------------------------------------------------------------------ */
+
+async function bot(db, cliente, { desde, hasta }) {
+  const c = porCliente(cliente);
+  const base = `FROM bot_contacto WHERE creado >= ? AND creado < ? AND etiquetas NOT LIKE '%"contacto_previo"%'${c.sql}`;
+  const args = [desde, hasta, ...c.args];
+  const fases = await todas(db, `SELECT fase, COUNT(*) AS n, SUM(agendada_at IS NOT NULL) AS agendados ${base} GROUP BY fase`, ...args);
+  const canales = await todas(db, `SELECT canal, COUNT(*) AS n, SUM(agendada_at IS NOT NULL) AS agendados ${base} GROUP BY canal`, ...args);
+  const modos = await todas(db, `SELECT modo, COUNT(*) AS n ${base} GROUP BY modo`, ...args);
+  const origenes = await todas(db, `SELECT COALESCE(origen, 'sin dato') AS origen, COUNT(*) AS n ${base} GROUP BY 1 ORDER BY n DESC LIMIT 12`, ...args);
+  const etiquetas = await todas(
+    db,
+    `SELECT j.value AS etiqueta, COUNT(*) AS n FROM bot_contacto, json_each(bot_contacto.etiquetas) j
+     WHERE creado >= ? AND creado < ?${c.sql} GROUP BY 1 ORDER BY n DESC LIMIT 15`,
+    ...args
+  );
+  const servicios = await todas(
+    db,
+    `SELECT servicio, COUNT(*) AS n, SUM(agendada_at IS NOT NULL) AS agendados ${base} AND servicio IS NOT NULL GROUP BY 1 ORDER BY n DESC`,
+    ...args
+  );
+  const anuncios = await todas(
+    db,
+    `SELECT b.anuncio_id, COALESCE(a.nombre, substr(MIN(b.anuncio_texto), 1, 80)) AS nombre, COUNT(*) AS n,
+       SUM(b.fase >= 2) AS calificados, SUM(b.agendada_at IS NOT NULL) AS agendados
+     FROM bot_contacto b LEFT JOIN bot_anuncio a ON a.anuncio_id = b.anuncio_id
+     WHERE b.creado >= ? AND b.creado < ? AND b.anuncio_id IS NOT NULL${porCliente(cliente, 'b.cliente').sql}
+     GROUP BY b.anuncio_id ORDER BY n DESC LIMIT 20`,
+    ...args
+  );
+  const citas = await una(
+    db,
+    `SELECT COUNT(*) AS total, SUM(estado = 'confirmada') AS confirmadas, SUM(no_show = 1) AS no_vino,
+       SUM(estado = 'cancelada') AS canceladas, SUM(estado <> 'cancelada' AND inicio < datetime('now') AND no_show = 0) AS realizadas,
+       SUM(pago_estado = 'recibido') AS pagadas, SUM(pago_estado IN ('pendiente', 'vencido', 'revisar')) AS pago_pendiente
+     FROM bot_cita WHERE creado >= ? AND creado < ?${c.sql}`,
+    ...args
+  );
+  // Tiempo de respuesta del equipo: desde que el contacto pasa a una persona hasta el primer mensaje del equipo.
+  const respuesta = await todas(
+    db,
+    `SELECT (julianday(MIN(h.at)) - julianday(p.at)) * 1440 AS minutos
+     FROM bot_evento p JOIN bot_evento h ON h.cliente = p.cliente AND h.contacto = p.contacto AND h.tipo = 'humano' AND h.at >= p.at
+     WHERE p.tipo = 'pase' AND p.at >= ? AND p.at < ?${porCliente(cliente, 'p.cliente').sql}
+     GROUP BY p.cliente, p.contacto, p.id`,
+    ...args
+  );
+  const mins = respuesta.map((r) => r.minutos).filter((x) => x != null).sort((a, b) => a - b);
+  return {
+    fases, canales, modos, origenes, etiquetas, servicios, anuncios, citas,
+    respuesta: mins.length ? { mediana: mins[Math.floor(mins.length / 2)], casos: mins.length } : null,
+  };
+}
+
+/* --- Instagram y otras redes ------------------------------------------------------------ */
+
+async function instagram(db, cliente, { desde, hasta }) {
+  const c = porCliente(cliente);
+  const dias = await todas(
+    db,
+    `SELECT cuenta, fecha, seguidores, alcance, vistas, interacciones, visitas_perfil, clics_web, seguidores_nuevos, cuentas_interactuaron
+     FROM ig_dia WHERE fecha >= date(?, ${AR}) AND fecha <= date(?, ${AR})${c.sql} ORDER BY cuenta, fecha`,
+    desde, hasta, ...c.args
+  );
+  const cuentas = await todas(
+    db,
+    `SELECT cuenta, cliente, MAX(fecha) AS fecha,
+       (SELECT seguidores FROM ig_dia x WHERE x.cuenta = ig_dia.cuenta AND seguidores IS NOT NULL ORDER BY fecha DESC LIMIT 1) AS seguidores
+     FROM ig_dia WHERE 1 = 1${c.sql} GROUP BY cuenta`,
+    ...c.args
+  );
+  const publicaciones = await todas(
+    db,
+    `SELECT p.*, t.creativo_id AS trial_creativo, t.titulo AS trial_titulo,
+       (SELECT url FROM creativos k WHERE k.id = t.creativo_id) AS creativo_url
+     FROM publicaciones p LEFT JOIN trials t ON t.ig_media_id = p.id
+     WHERE p.fecha >= datetime(?, '-30 days') AND p.fecha < ?${porCliente(cliente, 'p.cliente').sql}
+     ORDER BY p.fecha DESC LIMIT 300`,
+    desde, hasta, ...c.args
+  );
+  const trials = await todas(
+    db,
+    `SELECT t.*, k.titulo AS creativo, k.url AS creativo_url, k.formato
+     FROM trials t LEFT JOIN creativos k ON k.id = t.creativo_id
+     WHERE 1 = 1${porCliente(cliente, 't.cliente').sql}
+     ORDER BY COALESCE(t.publicado, '') DESC LIMIT 300`,
+    ...c.args
+  );
+  return { dias, cuentas, publicaciones, trials };
+}
+
+/* --- Anuncios por creativo ------------------------------------------------------------- */
+
+/** Nombre de anuncio sin "AD01 - " ni " - Copia", para mostrar. */
+const limpiarNombre = (n) =>
+  String(n || '')
+    .replace(/^\s*AD\s*\d+\s*[-–:]\s*/i, '')
+    .replace(/(\s*[-–]\s*copia(\s*\d+)?)+\s*$/i, '')
+    .trim();
+
+/** Lunes de la semana cerrada anterior (o el lunes pedido). */
+function semanaDe(lunes) {
+  if (DIA_RE.test(lunes || '')) {
+    const d = new Date(lunes + 'T00:00:00Z');
+    return { lunes, domingo: new Date(d.getTime() + 6 * 864e5).toISOString().slice(0, 10) };
+  }
+  const hoy = new Date(Date.now() - 3 * 36e5); // Argentina
+  const dow = (hoy.getUTCDay() + 6) % 7; // 0 = lunes
+  const l = new Date(Date.UTC(hoy.getUTCFullYear(), hoy.getUTCMonth(), hoy.getUTCDate() - dow - 7));
+  return { lunes: l.toISOString().slice(0, 10), domingo: new Date(l.getTime() + 6 * 864e5).toISOString().slice(0, 10) };
+}
+
+async function filasSemana(db, cliente, { lunes, domingo }) {
+  const c = porCliente(cliente, 'a.cliente');
+  const ads = await todas(
+    db,
+    `SELECT a.cliente, a.ad_id, MAX(a.nombre) AS nombre, MAX(a.campana) AS campana, MAX(a.objetivo) AS objetivo, a.creativo_clave,
+       SUM(gasto) AS gasto, SUM(impresiones) AS impresiones, SUM(resultados) AS resultados, MAX(tipo_resultado) AS tipo_resultado,
+       SUM(plays3s) AS plays3s, SUM(p100) AS p100, SUM(clics) AS clics, SUM(leads) AS leads, SUM(mensajes) AS mensajes
+     FROM ads_dia a WHERE fecha >= ? AND fecha <= ?${c.sql} GROUP BY a.ad_id`,
+    lunes, domingo, ...c.args
+  );
+  // Lo que generó cada anuncio en el bot esa semana (por el id del anuncio de Click to WhatsApp).
+  const desde = `${lunes} 03:00:00`;
+  const hasta = new Date(new Date(domingo + 'T03:00:00Z').getTime() + 864e5).toISOString().replace('T', ' ').slice(0, 19);
+  const bot = await todas(
+    db,
+    `SELECT b.cliente, b.anuncio_id, COALESCE(x.nombre, substr(MIN(b.anuncio_texto), 1, 80)) AS nombre, COUNT(*) AS conversaciones,
+       SUM(b.fase >= 2) AS calificados, SUM(b.agendada_at IS NOT NULL) AS agendados
+     FROM bot_contacto b LEFT JOIN bot_anuncio x ON x.anuncio_id = b.anuncio_id
+     WHERE b.creado >= ? AND b.creado < ? AND b.anuncio_id IS NOT NULL${porCliente(cliente, 'b.cliente').sql}
+     GROUP BY b.cliente, b.anuncio_id`,
+    desde, hasta, ...porCliente(cliente, 'b.cliente').args
+  );
+  const creativos = await todas(db, `SELECT * FROM creativos WHERE 1 = 1${porCliente(cliente).sql}`, ...porCliente(cliente).args);
+  const mapa = await todas(db, `SELECT * FROM ads_creativo WHERE 1 = 1${porCliente(cliente).sql}`, ...porCliente(cliente).args);
+  const creativoDe = (cli, clave) => {
+    const m = mapa.find((x) => x.cliente === cli && x.creativo_clave === clave);
+    return creativos.find((k) => k.cliente === cli && (m ? k.id === m.creativo_id : k.clave === clave)) || null;
+  };
+
+  const grupos = new Map();
+  const grupo = (cli, clave, nombre) => {
+    const k = cli + '|' + clave;
+    if (!grupos.has(k)) {
+      const cr = creativoDe(cli, clave);
+      grupos.set(k, {
+        cliente: cli, clave, nombre: cr?.titulo || limpiarNombre(nombre), creativo_id: cr?.id || null, url: cr?.url || null,
+        formato: cr?.formato || null, gasto: 0, impresiones: 0, resultados: 0, plays3s: 0, p100: 0, clics: 0,
+        conversaciones: 0, calificados: 0, agendados: 0, tipo_resultado: null, anuncios: [],
+      });
+    }
+    return grupos.get(k);
+  };
+  const adIds = new Set(ads.map((a) => a.ad_id));
+  for (const a of ads) {
+    const g = grupo(a.cliente, a.creativo_clave, a.nombre);
+    for (const k of ['gasto', 'impresiones', 'resultados', 'plays3s', 'p100', 'clics']) g[k] += a[k] || 0;
+    g.tipo_resultado ||= a.tipo_resultado;
+    const b = bot.find((x) => x.anuncio_id === a.ad_id);
+    a.conversaciones = b?.conversaciones || 0;
+    a.calificados = b?.calificados || 0;
+    a.agendados = b?.agendados || 0;
+    g.conversaciones += a.conversaciones;
+    g.calificados += a.calificados;
+    g.agendados += a.agendados;
+    g.anuncios.push(a);
+  }
+  // Anuncios que trajeron gente al bot pero de los que Meta no da datos (Caro, o fuera de la semana de gasto).
+  for (const b of bot.filter((x) => !adIds.has(x.anuncio_id))) {
+    const g = grupo(b.cliente, claveCreativo(b.nombre) || 'anuncio ' + b.anuncio_id, b.nombre || 'Anuncio ' + b.anuncio_id);
+    g.conversaciones += b.conversaciones;
+    g.calificados += b.calificados;
+    g.agendados += b.agendados;
+    g.anuncios.push({ ad_id: b.anuncio_id, nombre: b.nombre, conversaciones: b.conversaciones, calificados: b.calificados, agendados: b.agendados, sin_meta: true });
+  }
+  const filas = [...grupos.values()].map((g) => ({
+    ...g,
+    cpr: g.resultados ? g.gasto / g.resultados : null,
+    hr: g.impresiones ? g.plays3s / g.impresiones : null,
+    rr: g.plays3s ? g.p100 / g.plays3s : null,
+    ctr: g.impresiones ? g.clics / g.impresiones : null,
+    costo_agendado: g.agendados && g.gasto ? g.gasto / g.agendados : null,
+    costo_conversacion: g.conversaciones && g.gasto ? g.gasto / g.conversaciones : null,
+  }));
+  filas.sort((a, b) => (b.gasto || 0) - (a.gasto || 0) || b.conversaciones - a.conversaciones);
+  return filas;
+}
+
+async function anuncios(db, cliente, lunes) {
+  const semana = semanaDe(lunes);
+  const anterior = semanaDe(new Date(new Date(semana.lunes + 'T00:00:00Z').getTime() - 7 * 864e5).toISOString().slice(0, 10));
+  const filas = await filasSemana(db, cliente, semana);
+  const previas = await filasSemana(db, cliente, anterior);
+  for (const f of filas) {
+    const p = previas.find((x) => x.cliente === f.cliente && x.clave === f.clave);
+    f.anterior = p ? { cpr: p.cpr, hr: p.hr, rr: p.rr, ctr: p.ctr, gasto: p.gasto, agendados: p.agendados, costo_agendado: p.costo_agendado } : null;
+  }
+  const sinCreativo = filas.filter((f) => !f.creativo_id && f.gasto).map((f) => ({ cliente: f.cliente, clave: f.clave, nombre: f.nombre }));
+  const creativos = await todas(db, `SELECT id, cliente, titulo FROM creativos WHERE 1 = 1${porCliente(cliente).sql} ORDER BY titulo`, ...porCliente(cliente).args);
+  return { semana, anterior, filas, sin_creativo: sinCreativo, creativos };
+}
+
+/* --- CRM ------------------------------------------------------------------------------- */
+
+async function crm(db, cliente, p) {
+  const where = ['p.unida_a IS NULL'];
+  const args = [];
+  if (cliente !== 'all') {
+    where.push('p.cliente = ?');
+    args.push(cliente);
+  }
+  const estado = p.get('estado');
+  if (estado && ESTADOS[estado]) {
+    where.push('COALESCE(p.estado_manual, p.estado) = ?');
+    args.push(estado);
+  }
+  const temp = p.get('temp');
+  if (['caliente', 'tibio', 'frio'].includes(temp)) {
+    where.push('p.temperatura = ?');
+    args.push(temp);
+  }
+  const canal = p.get('canal');
+  if (canal === 'ig') where.push("EXISTS (SELECT 1 FROM crm_identidad i WHERE i.persona_id = p.id AND i.tipo = 'bot' AND i.valor LIKE 'ig:%')");
+  if (canal === 'wa') where.push("EXISTS (SELECT 1 FROM crm_identidad i WHERE i.persona_id = p.id AND i.tipo = 'bot' AND i.valor NOT LIKE 'ig:%')");
+  if (canal === 'web') where.push("EXISTS (SELECT 1 FROM crm_identidad i WHERE i.persona_id = p.id AND i.tipo = 'web')");
+  const q = (p.get('q') || '').trim().slice(0, 80);
+  if (q) {
+    where.push(`(p.nombre LIKE ? OR EXISTS (SELECT 1 FROM crm_identidad i WHERE i.persona_id = p.id AND i.valor LIKE ?))`);
+    args.push(`%${q}%`, `%${q.replace(/^@/, '').replace(/^\+/, '')}%`);
+  }
+  const offset = Math.max(0, Number(p.get('offset')) || 0);
+  const sql = `
+    SELECT p.id, p.cliente, p.nombre, COALESCE(p.estado_manual, p.estado) AS estado, p.estado_manual IS NOT NULL AS manual,
+      p.temperatura, p.ultima_actividad, p.creado, p.nota,
+      (SELECT group_concat(tipo || ':' || valor, '|') FROM crm_identidad i WHERE i.persona_id = p.id) AS ids,
+      (SELECT COALESCE(x.nombre, substr(b.anuncio_texto, 1, 60)) FROM crm_identidad i
+         JOIN bot_contacto b ON b.cliente = p.cliente AND b.contacto = i.valor LEFT JOIN bot_anuncio x ON x.anuncio_id = b.anuncio_id
+         WHERE i.persona_id = p.id AND i.tipo = 'bot' AND b.anuncio_id IS NOT NULL LIMIT 1) AS anuncio,
+      (SELECT MAX(b.fase) FROM crm_identidad i JOIN bot_contacto b ON b.cliente = p.cliente AND b.contacto = i.valor
+         WHERE i.persona_id = p.id AND i.tipo = 'bot') AS fase
+    FROM crm_persona p WHERE ${where.join(' AND ')}
+    ORDER BY p.ultima_actividad DESC LIMIT 100 OFFSET ?`;
+  const personas = await todas(db, sql, ...args, offset);
+  const total = await una(db, `SELECT COUNT(*) AS n FROM crm_persona p WHERE ${where.join(' AND ')}`, ...args);
+  const conteo = await todas(
+    db,
+    `SELECT COALESCE(estado_manual, estado) AS estado, COUNT(*) AS n FROM crm_persona p
+     WHERE unida_a IS NULL${cliente !== 'all' ? ' AND cliente = ?' : ''} GROUP BY 1`,
+    ...(cliente !== 'all' ? [cliente] : [])
+  );
+  const pendientes = await una(
+    db,
+    `SELECT COUNT(*) AS n FROM crm_sugerencia WHERE estado = 'pendiente'${cliente !== 'all' ? ' AND cliente = ?' : ''}`,
+    ...(cliente !== 'all' ? [cliente] : [])
+  );
+  return {
+    total: total?.n || 0,
+    conteo,
+    sugerencias: pendientes?.n || 0,
+    personas: personas.map((x) => ({ ...x, ids: (x.ids || '').split('|').filter(Boolean) })),
+  };
+}
+
+async function persona(db, id) {
+  if (!id) return { error: 'Falta id.' };
+  let d = await datosPersona(db, id);
+  if (!d) return { error: 'No existe.' };
+  // Si se unió a otra, se muestra la principal.
+  if (d.p.unida_a) d = await datosPersona(db, d.p.unida_a);
+  const { p, ids, bot, citas, web } = d;
+  const linea = [];
+
+  const bots = bot.map((b) => b.contacto);
+  if (bots.length) {
+    const ev = await todas(
+      db,
+      `SELECT contacto, tipo, detalle, at FROM bot_evento WHERE cliente = ? AND contacto IN (${bots.map(() => '?').join(',')})
+       ORDER BY at DESC LIMIT 300`,
+      p.cliente, ...bots
+    );
+    for (const e of ev) linea.push({ at: e.at, fuente: e.contacto.startsWith('ig:') ? 'instagram' : 'whatsapp', tipo: e.tipo, dato: JSON.parse(e.detalle || '{}') });
+    for (const b of bot) linea.push({ at: b.creado, fuente: b.canal === 'ig' ? 'instagram' : 'whatsapp', tipo: 'primer_mensaje', dato: { origen: b.origen, anuncio: b.anuncio_texto } });
+  }
+  for (const c of citas) {
+    linea.push({ at: c.creado, fuente: c.origen === 'calendly' ? 'calendly' : 'agenda', tipo: 'cita_reservada', dato: { inicio: c.inicio, estado: c.estado, sede: c.sede, tipo: c.tipo } });
+  }
+  if (web.length) {
+    const ev = await todas(
+      db,
+      `SELECT e.ts, e.pagina, e.evento, e.dato FROM eventos_web e
+       WHERE e.vid IN (SELECT vid FROM visitantes WHERE persona_id IN (${web.map(() => '?').join(',')}))
+         AND e.evento NOT IN ('page_leave', 'section_view', 'quiz_step')
+       ORDER BY e.ts DESC LIMIT 300`,
+      ...web.map((w) => w.id)
+    );
+    for (const e of ev) linea.push({ at: e.ts, fuente: 'web', tipo: e.evento, dato: { pagina: e.pagina, ...JSON.parse(e.dato || '{}') } });
+  }
+  linea.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+
+  const visitantes = web.length
+    ? await todas(
+        db,
+        `SELECT vid, primera_vez, ultima_vez, visitas, first_source, first_campaign, first_content, ciudad, pais, dispositivo, navegador
+         FROM visitantes WHERE persona_id IN (${web.map(() => '?').join(',')})`,
+        ...web.map((w) => w.id)
+      )
+    : [];
+  const sugerencias = await todas(
+    db,
+    `SELECT s.*, CASE WHEN s.a = ? THEN s.b ELSE s.a END AS otra,
+       (SELECT nombre FROM crm_persona WHERE id = CASE WHEN s.a = ? THEN s.b ELSE s.a END) AS otra_nombre
+     FROM crm_sugerencia s WHERE s.estado = 'pendiente' AND (s.a = ? OR s.b = ?)`,
+    p.id, p.id, p.id, p.id
+  );
+  const unidas = await todas(db, 'SELECT id, nombre FROM crm_persona WHERE unida_a = ?', p.id);
+  const cfg = await una(db, 'SELECT config FROM clientes WHERE slug = ?', p.cliente);
+  return {
+    persona: { ...p, estado_final: p.estado_manual || p.estado },
+    identidades: ids,
+    bot: bot.map((b) => ({ ...b, etiquetas: JSON.parse(b.etiquetas || '[]'), datos: JSON.parse(b.datos || '{}') })),
+    citas,
+    web: web.map((w) => ({ ...w, datos: JSON.parse(w.datos || '{}') })),
+    visitantes,
+    linea: linea.slice(0, 400),
+    sugerencias,
+    unidas,
+    fases: JSON.parse(cfg?.config || '{}').fases || [],
+  };
+}
+
+async function sugerencias(db, cliente) {
+  const c = porCliente(cliente, 's.cliente');
+  const filas = await todas(
+    db,
+    `SELECT s.id, s.cliente, s.a, s.b, s.puntaje, s.razon, s.creado,
+       pa.nombre AS a_nombre, pb.nombre AS b_nombre,
+       (SELECT group_concat(tipo || ':' || valor, '|') FROM crm_identidad WHERE persona_id = s.a) AS a_ids,
+       (SELECT group_concat(tipo || ':' || valor, '|') FROM crm_identidad WHERE persona_id = s.b) AS b_ids,
+       (SELECT usuario_ig FROM bot_contacto b JOIN crm_identidad i ON i.tipo = 'bot' AND i.valor = b.contacto AND b.cliente = s.cliente
+          WHERE i.persona_id = s.b AND b.usuario_ig IS NOT NULL LIMIT 1) AS b_usuario
+     FROM crm_sugerencia s JOIN crm_persona pa ON pa.id = s.a JOIN crm_persona pb ON pb.id = s.b
+     WHERE s.estado = 'pendiente' AND pa.unida_a IS NULL AND pb.unida_a IS NULL${c.sql}
+     ORDER BY s.puntaje DESC LIMIT 100`,
+    ...c.args
+  );
+  return { sugerencias: filas.map((s) => ({ ...s, a_ids: (s.a_ids || '').split('|'), b_ids: (s.b_ids || '').split('|') })) };
+}
+
+/* --- Acciones ------------------------------------------------------------------------- */
+
+async function acciones(ruta, request, env, ctx) {
+  const db = env.DB;
+  const body = (await readJson(request, 4000)) || {};
+  const num = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
+
+  if (ruta === 'unir') {
+    const a = num(body.a);
+    const b = num(body.b);
+    if (!a || !b || a === b) return json({ error: 'Faltan personas.' }, 400);
+    const pa = await una(db, 'SELECT cliente FROM crm_persona WHERE id = ?', a);
+    const pb = await una(db, 'SELECT cliente FROM crm_persona WHERE id = ?', b);
+    if (!pa || !pb || pa.cliente !== pb.cliente) return json({ error: 'Son de clientes distintos.' }, 400);
+    await unir(db, a, b);
+    return json({ ok: true, id: a });
+  }
+  if (ruta === 'separar') {
+    const id = num(body.id);
+    if (!id) return json({ error: 'Falta id.' }, 400);
+    return json({ ok: true, principal: await separar(db, id) });
+  }
+  if (ruta === 'rechazar') {
+    const id = num(body.id);
+    if (!id) return json({ error: 'Falta id.' }, 400);
+    await db.prepare("UPDATE crm_sugerencia SET estado = 'rechazada' WHERE id = ?").bind(id).run();
+    return json({ ok: true });
+  }
+  if (ruta === 'estado') {
+    const id = num(body.id);
+    if (!id) return json({ error: 'Falta id.' }, 400);
+    const estado = body.estado === null || body.estado === '' ? null : ESTADOS[body.estado] ? body.estado : undefined;
+    if (estado !== undefined) await db.prepare('UPDATE crm_persona SET estado_manual = ? WHERE id = ?').bind(estado, id).run();
+    if (typeof body.nota === 'string') await db.prepare('UPDATE crm_persona SET nota = ? WHERE id = ?').bind(body.nota.slice(0, 2000) || null, id).run();
+    await recalcular(db, id);
+    return json({ ok: true });
+  }
+  if (ruta === 'creativo') {
+    const { cliente, clave, creativo_id: cid } = body;
+    if (!cliente || !clave) return json({ error: 'Faltan datos.' }, 400);
+    if (cid) {
+      await db
+        .prepare('INSERT INTO ads_creativo (cliente, creativo_clave, creativo_id) VALUES (?, ?, ?) ON CONFLICT (cliente, creativo_clave) DO UPDATE SET creativo_id = excluded.creativo_id')
+        .bind(String(cliente), String(clave).slice(0, 200), String(cid).slice(0, 40))
+        .run();
+    } else {
+      await db.prepare('DELETE FROM ads_creativo WHERE cliente = ? AND creativo_clave = ?').bind(String(cliente), String(clave)).run();
+    }
+    return json({ ok: true });
+  }
+  if (ruta === 'reconstruir') {
+    // Pasa al CRM a todas las personas de la web y recalcula todo (una vez, o después de cambiar reglas).
+    const { results: web } = await db.prepare('SELECT id FROM personas ORDER BY id').all();
+    for (const w of web) await vincularWeb(env, w.id, { recalc: false });
+    const { results: todasP } = await db.prepare('SELECT id FROM crm_persona WHERE unida_a IS NULL').all();
+    for (const x of todasP) await recalcular(db, x.id);
+    return json({ ok: true, web: web.length, personas: todasP.length });
+  }
+  return empty(404);
+}

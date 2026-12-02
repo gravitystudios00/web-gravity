@@ -1,0 +1,111 @@
+# Super panel de la agencia (`/admin/`)
+
+Un solo panel privado para el equipo con las métricas de Gravity y de cada
+cliente, y un CRM con **una persona por perfil**. Reemplaza la carga semanal
+del Metrics Center de Notion. De Notion solo se leen los creativos, los trials
+y sus links.
+
+- **URL:** `https://gravity-studios.com/admin/`. Entra con la clave `ADMIN_KEY`, la misma del panel web y del admin del recurso.
+- **Vistas:** **Agencia** (Resumen, CRM), y por cliente **Gravity / Caro / Guille**: Resumen · Instagram · Anuncios · Bot · Web (solo Gravity) · CRM.
+- **Enlaces:** la vista actual queda en la URL (`#c=caro&t=bot&d=30`), así se puede mandar un link directo.
+
+## De dónde salen los datos
+
+```
+Servidor (n8n "Bots · Panel sync", cada 10 min) ──POST /api/ingesta/bot──────┐
+  Postgres "bot": bot_contactos (Caro, Guille), contactos (Gravity),          │
+  bot_citas, bot_eventos, calendly_reservas, conversiones, anuncios          ├─► Worker web-gravity ─► D1 gravity-recurso ─► /admin/
+  Postgres Chatwoot (lectura): usuario de IG de los DMs, etiquetas de Gravity │
+GitHub Actions "Metricas al super panel" (diario 08:30 ART) ──POST /api/ingesta/social
+  Instagram Graph · Notion (creativos y trials) · Zernio (TikTok/YouTube) · Meta Ads
+Web propia (/api/t, quiz, recurso, Calendly) ──────────────────────────────────► D1
+```
+
+- **Sin la charla:** del bot nunca se sube el historial, el buffer ni el texto de los mensajes del equipo. Solo fases, etiquetas, respuestas cortas, anuncio de origen y citas.
+- **Las claves de afuera no se copian al Worker:** las de Instagram, Notion, Zernio, Meta y Postgres se quedan donde estaban. Los datos llegan empujados con `INGESTA_KEY`.
+- **Si una ingesta se corta:** sale un aviso en "Requiere atención". El bot avisa después de 1 hora sin datos; lo social, después de 30 horas.
+
+| Pieza | Dónde |
+|---|---|
+| Migración D1 | `migrations/0003_agencia.sql` |
+| Ingesta | `worker/ingesta.js` (`/api/ingesta/cursor`, `/bot`, `/social`) |
+| CRM y unificación | `worker/crm.js` |
+| API del panel | `worker/agencia.js` (`/api/agencia/*`) |
+| Panel | `src/pages/admin/index.astro`, `src/components/admin/app.ts`, `graficos.ts` |
+| Sync de los bots | `D:\Claude\Bot WhatsApp\servidor\bot\nodos\panel-sql.js`, `panel-tandas.js`, workflow `panel-sync.json` (en `generar.mjs`) |
+| Sync de redes y anuncios | `C:\Claude\Publicacion Automatica IG\metricas_panel.py` + `.github/workflows/metricas-panel.yml` |
+
+## Claves (solo los nombres)
+
+| Secret | Dónde | Para qué |
+|---|---|---|
+| `ADMIN_KEY` | Worker | Entrar al panel |
+| `INGESTA_KEY` | Worker, credencial "Panel Ingesta" de n8n (header `X-Ingesta-Key`), secret de GitHub del repo de publicación | Que solo el servidor y el workflow puedan cargar datos |
+| `ANTHROPIC_API_KEY` | Worker | La IA que decide si un perfil de Instagram y uno de WhatsApp son la misma persona |
+| `META_ADS_TOKEN` | Secret de GitHub del repo de publicación | Leer Meta Ads (token de usuario del sistema con `ads_read` sobre las cuentas de Gravity `440300779171266` y Guille `826764786529971`) |
+
+## CRM: una persona, todos sus canales
+
+Cada persona tiene **identidades** (`crm_identidad`):
+- `bot` (teléfono o `ig:<id>`)
+- `tel` (últimos 10 dígitos)
+- `igu` (usuario de IG)
+- `email`
+- `cw` (código del link de Cleo)
+- `web` (persona del registro web)
+- `cita`
+
+**Unión automática:** si dos registros del mismo cliente comparten una identidad, son la misma persona y se unen solos. Por ejemplo:
+- el teléfono del quiz es el mismo de WhatsApp;
+- el `@usuario` del quiz es el mismo del DM;
+- el `cw` del link es el `web_id` del contacto de Cleo.
+
+**Instagram ↔ WhatsApp sin dato en común:**
+1. Por nombre parecido se arman candidatos (por ejemplo, "laurita.gonzalez.oc" y "Laura González").
+2. La IA (Claude Haiku) recibe solo nombres, usuario, fechas y fase.
+3. Si está segura, une. Si duda, el caso queda en **"Posibles duplicados"** del CRM, para unir o descartar con un toque.
+
+Toda unión se puede deshacer desde la ficha, con el botón "Separar".
+
+**Estado del lead** (calculado; el equipo puede fijarlo a mano):
+- **Flujo principal:** Nuevo → Conversando → Calificado (llegó a la fase de calificación) → Listo para agendar (etiquetas `quiere_agendar`/`listo_agendar`/`quiere_consulta`, o eligió horario en Calendly y no agendó) → **Agendado**.
+- **Después de la cita:** Cita realizada / No vino / Canceló.
+- **Cliente:** solo se marca a mano.
+- **Cerrado:** modo cerrado o silencio, o la etiqueta `no_paciente`.
+- **Temperatura:** caliente si está lista para agendar o el quiz salió caliente; tibio si conversó en los últimos 7 días; frío el resto.
+
+## Anuncios por creativo
+
+Funciona igual que el Metrics Center:
+- **Una fila por creativo.** Del nombre del anuncio se sacan "AD0X - " y " - Copia", y se cruza con el título del Planificador de Notion.
+- **Si no coincide:** aparece en "Anuncios sin creativo" y se enlaza una vez con un selector.
+
+**Columnas:**
+- **De Meta:** gasto, resultados, CPR, Hook Rate (reproducciones de 3 s / impresiones), Retention Rate (p100 / 3 s) y CTR.
+- **Del bot**, por el id del anuncio de Click to WhatsApp: conversaciones, calificados y agendados.
+- **El cruce de los dos:** costo por agendado.
+- **Semana:** de lunes a domingo, con flechas que comparan contra la semana anterior.
+
+**Caro:** Meta no deja leer su cuenta. Se ve lo que trajo cada anuncio al bot, sin gasto.
+
+**Gravity:** sus campañas de formularios no llevan id de anuncio al bot. Conversaciones y agendados por creativo solo se llenan con anuncios de Click to WhatsApp.
+
+## Sumar un cliente
+
+1. Una fila en `clientes` (D1):
+   - `slug`, `nombre`, `zona`;
+   - `tiene` (`web`, `ads_api`, `tiktok`, `youtube`);
+   - `config` (`fases`, `calificado`, `listo`, `agenda`, `chatwoot` = id de su cuenta).
+2. Su bot ya escribe en `bot_contactos` con su `cliente`: el sync lo toma solo.
+3. En `metricas_panel.py`: agregar su slug a `CLIENTE_PANEL` y, si hay cuenta de anuncios legible, a `ADS`.
+
+## Pruebas locales
+
+1. Aplicar la migración en local:
+   ```
+   npx.cmd wrangler d1 migrations apply gravity-recurso --local
+   ```
+2. Crear `.dev.vars` con `ADMIN_KEY=…` e `INGESTA_KEY=…`.
+3. Levantar el Worker: `npx.cmd wrangler dev`.
+4. Mandar datos de prueba a `/api/ingesta/*`.
+5. El script de redes tiene `--seco`: no manda nada, guarda los JSON y muestra conteos.

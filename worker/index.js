@@ -36,6 +36,8 @@ import { readInvitee } from './calendly.js';
 import { handleRecurso } from './recurso/routes.js';
 import { recibirEventos, identificar, vidDe, limpiar } from './tracking.js';
 import { panel } from './panel.js';
+import { ingesta } from './ingesta.js';
+import { agencia } from './agencia.js';
 
 const TAGS = {
   vsl_play: 'Web_vio_video',
@@ -61,6 +63,8 @@ export default {
     if (url.pathname.startsWith('/api/recurso/')) return handleRecurso(request, env, ctx, url);
     if (url.pathname === '/api/t') return recibirEventos(request, env, url);
     if (url.pathname.startsWith('/api/panel/')) return panel(request, env, url);
+    if (url.pathname.startsWith('/api/ingesta/')) return ingesta(request, env, ctx, url);
+    if (url.pathname.startsWith('/api/agencia/')) return agencia(request, env, ctx, url);
     return env.ASSETS.fetch(request);
   },
 

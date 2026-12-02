@@ -15,6 +15,7 @@
  * cortan como a Analytics, Clarity o el pixel.
  */
 import { empty, readJson, sameOrigin, text, PHONE_RE } from './util.js';
+import { vincularWeb } from './crm.js';
 
 const ID_RE = /^[a-z0-9]{16}$/;
 const EVENT_RE = /^[a-z0-9_]{1,40}$/;
@@ -263,6 +264,8 @@ export async function identificar(env, vid, d) {
     // Si este navegador era otra persona, se juntan las dos.
     if (actual && actual !== p.id) await unir(db, actual, p.id);
     await db.prepare('UPDATE visitantes SET persona_id = ? WHERE vid = ?').bind(p.id, vid).run();
+    // CRM del super panel: la persona de la web se suma a su perfil de Gravity.
+    await vincularWeb(env, p.id);
   } catch (err) {
     // Que nunca rompa el quiz, el recurso ni Calendly por un problema del panel.
     console.log(`identificar error (${d.origen}): ${err}`);

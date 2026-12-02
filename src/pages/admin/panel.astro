@@ -499,11 +499,28 @@ import Base from '../../layouts/Base.astro';
       padding: var(--g-space-5);
     }
   }
+
+  /* Dentro del super panel (/admin/, pestaña Web de Gravity): sin título ni salir. */
+  .pnl--embed .pnl__head h1,
+  .pnl--embed [data-salir] {
+    display: none;
+  }
+
+  .pnl--embed .pnl__head {
+    position: static;
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 </style>
 
 <script>
   const KEY = 'g_admin_key';
   const root = document.querySelector<HTMLElement>('[data-panel]')!;
+  if (new URLSearchParams(location.search).has('embed')) {
+    root.classList.add('pnl--embed');
+    document.body.style.background = 'transparent';
+  }
   const $ = <T extends HTMLElement = HTMLElement>(s: string) => root.querySelector<T>(s)!;
   const login = $<HTMLFormElement>('[data-login]');
   const detail = $<HTMLDialogElement>('[data-detail]');
