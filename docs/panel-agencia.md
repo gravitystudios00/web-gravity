@@ -42,7 +42,7 @@ Web propia (/api/t, quiz, recurso, Calendly) ───────────�
 | `ADMIN_KEY` | Worker | Entrar al panel |
 | `INGESTA_KEY` | Worker, credencial "Panel Ingesta" de n8n (header `X-Ingesta-Key`), secret de GitHub del repo de publicación | Que solo el servidor y el workflow puedan cargar datos |
 | `OPENAI_API_KEY` | Worker | El recurso y la IA que decide si un perfil de Instagram y uno de WhatsApp son la misma persona (modelo `OPENAI_MODEL`) |
-| `META_ADS_TOKEN` | Secret de GitHub del repo de publicación | Leer Meta Ads (token de usuario del sistema con `ads_read` sobre las cuentas de Gravity `440300779171266` y Guille `826764786529971`) |
+| `META_ADS_TOKEN` | Secret de GitHub del repo de publicación | Leer Meta Ads (token de usuario del sistema con `ads_read` sobre las cuentas de Gravity `440300779171266`, Guille `826764786529971` y Caro `1615118622763727`, asignadas al usuario del sistema "Servidor n8n" con "Ver rendimiento") |
 
 ## CRM: una persona, todos sus canales
 
@@ -86,7 +86,7 @@ Funciona igual que el Metrics Center:
 - **El cruce de los dos:** costo por agendado.
 - **Semana:** de lunes a domingo, con flechas que comparan contra la semana anterior.
 
-**Caro:** Meta no deja leer su cuenta. Se ve lo que trajo cada anuncio al bot, sin gasto.
+**Cuentas de clientes:** se comparten como socio desde el negocio del cliente con Gravity Studios (lo aprueba un segundo admin del cliente) y después se asignan a "Servidor n8n" con "Ver rendimiento". Así quedaron Guille y Caro.
 
 **Gravity:** sus campañas de formularios no llevan id de anuncio al bot. Conversaciones y agendados por creativo solo se llenan con anuncios de Click to WhatsApp.
 
