@@ -99,6 +99,29 @@ Toda unión se puede deshacer desde la ficha, con el botón "Separar".
 - **Cerrado:** modo cerrado o silencio, o la etiqueta `no_paciente`.
 - **Temperatura:** caliente si está lista para agendar o el quiz salió caliente; tibio si conversó en los últimos 7 días; frío el resto.
 
+## Comentarios que agendan (pestaña Instagram)
+
+Cuando alguien comenta una palabra ("yo", "info"…) en una publicación, el bot le manda un DM (tabla `bot_comentarios` del servidor). El sync sube cada comentario con:
+- la publicación (`media_id`);
+- la palabra;
+- el usuario.
+
+En el panel, cada comentario se cruza con su persona del CRM, por el DM (`ig:<igsid>`) o por el usuario de IG. Así cuenta aunque después haya agendado por WhatsApp. El panel muestra cuántas personas:
+- comentaron;
+- respondieron el DM;
+- calificaron;
+- agendaron (estado agendado, cita realizada, no vino, canceló o cliente).
+
+Se agrupa **por publicación** y **por palabra**. "Por palabra" también suma lo de WhatsApp: la palabra con la que escribió primero el contacto (su `origen`, por ejemplo "yo" en Caro o "info" en Guille).
+
+- **Desde cuándo:** los comentarios se guardan desde el 28/11/2026. Lo anterior no existe.
+
+**Citas hechas:** citas que no se cancelaron, con la fecha ya pasada y sin marca de "no vino". Salen de dos lugares:
+- `bot_cita`, que los bots llenan desde fines de noviembre de 2026;
+- las citas que solo quedaron en la ficha del contacto (`cita_inicio`, `cita_estado`).
+
+No es asistencia confirmada: si nadie marca "no vino", la cita cuenta como hecha.
+
 ## Anuncios por creativo
 
 Funciona igual que el Metrics Center:
