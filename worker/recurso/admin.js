@@ -17,6 +17,22 @@ export function mismaClave(a, b) {
   return diff === 0;
 }
 
+/**
+ * Claves de admin: ADMIN_KEY (Juan) y una por persona del equipo con el
+ * secret ADMIN_KEY_<NOMBRE> (ej. ADMIN_KEY_TOMAS). Devuelve de quién es la
+ * clave del header, o null. Para sacarle el acceso a alguien se borra su secret.
+ */
+export function usuarioAdmin(request, env) {
+  const dada = request.headers.get('X-Admin-Key') || '';
+  if (!dada) return null;
+  let quien = null;
+  for (const [nombre, valor] of Object.entries(env)) {
+    const m = /^ADMIN_KEY(?:_([A-Z0-9]+))?$/.exec(nombre);
+    if (m && typeof valor === 'string' && valor.length >= 12 && mismaClave(dada, valor)) quien = (m[1] || 'juan').toLowerCase();
+  }
+  return quien;
+}
+
 const LISTA = `
 SELECT u.id, u.creado, u.nombre, u.telefono, u.email, u.profesion, u.servicios, u.ciudades, u.pais,
        u.precio, u.utm, u.codigo,
@@ -41,8 +57,7 @@ function fila(r) {
 
 export async function admin(request, env, url, ruta) {
   if (request.method !== 'GET') return empty(405);
-  if (!env.ADMIN_KEY || !mismaClave(request.headers.get('X-Admin-Key') || '', env.ADMIN_KEY))
-    return json({ error: 'Clave incorrecta.' }, 401);
+  if (!usuarioAdmin(request, env)) return json({ error: 'Clave incorrecta.' }, 401);
 
   if (ruta === 'resumen') {
     const q = (where) =>

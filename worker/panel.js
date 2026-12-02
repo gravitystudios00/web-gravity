@@ -14,7 +14,7 @@
  * del primer contacto).
  */
 import { empty, json } from './util.js';
-import { mismaClave } from './recurso/admin.js';
+import { usuarioAdmin } from './recurso/admin.js';
 
 const FECHA_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 
@@ -147,8 +147,7 @@ async function listaPersonas(env, url) {
 
 export async function panel(request, env, url) {
   if (request.method !== 'GET') return empty(405);
-  if (!env.ADMIN_KEY || !mismaClave(request.headers.get('X-Admin-Key') || '', env.ADMIN_KEY))
-    return json({ error: 'Clave incorrecta.' }, 401);
+  if (!usuarioAdmin(request, env)) return json({ error: 'Clave incorrecta.' }, 401);
   if (!env.DB) return json({ error: 'Sin base de datos.' }, 500);
 
   const ruta = url.pathname.slice('/api/panel/'.length);

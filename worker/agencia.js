@@ -15,7 +15,7 @@
  * desde/hasta: "YYYY-MM-DD HH:MM:SS" en UTC (el panel convierte desde la hora de Argentina).
  */
 import { empty, json, readJson } from './util.js';
-import { mismaClave } from './recurso/admin.js';
+import { usuarioAdmin } from './recurso/admin.js';
 import { ESTADOS, datosPersona, recalcularPersonas, separar, unir, sembrarWeb } from './crm.js';
 import { claveCreativo } from './ingesta.js';
 
@@ -41,8 +41,7 @@ const todas = async (db, sql, ...args) => (await db.prepare(sql).bind(...args).a
 const una = (db, sql, ...args) => db.prepare(sql).bind(...args).first();
 
 export async function agencia(request, env, ctx, url) {
-  if (!env.ADMIN_KEY || !mismaClave(request.headers.get('X-Admin-Key') || '', env.ADMIN_KEY))
-    return json({ error: 'Clave incorrecta.' }, 401);
+  if (!usuarioAdmin(request, env)) return json({ error: 'Clave incorrecta.' }, 401);
   if (!env.DB) return json({ error: 'Sin base.' }, 500);
   const db = env.DB;
   const ruta = url.pathname.slice('/api/agencia/'.length);

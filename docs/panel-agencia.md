@@ -39,10 +39,35 @@ Web propia (/api/t, quiz, recurso, Calendly) ───────────�
 
 | Secret | Dónde | Para qué |
 |---|---|---|
-| `ADMIN_KEY` | Worker | Entrar al panel |
+| `ADMIN_KEY` | Worker | Entrar al panel (Juan) |
+| `ADMIN_KEY_<NOMBRE>` | Worker | Una contraseña por persona del equipo, con el mismo acceso (ej. `ADMIN_KEY_TOMAS`). Se crea con `scripts\cargar-claves-panel.ps1 -Pasos usuario`; se quita con `npx.cmd wrangler secret delete ADMIN_KEY_<NOMBRE>` |
 | `INGESTA_KEY` | Worker, credencial "Panel Ingesta" de n8n (header `X-Ingesta-Key`), secret de GitHub del repo de publicación | Que solo el servidor y el workflow puedan cargar datos |
 | `OPENAI_API_KEY` | Worker | El recurso y la IA que decide si un perfil de Instagram y uno de WhatsApp son la misma persona (modelo `OPENAI_MODEL`) |
 | `META_ADS_TOKEN` | Secret de GitHub del repo de publicación | Leer Meta Ads (token de usuario del sistema con `ads_read` sobre las cuentas de Gravity `440300779171266`, Guille `826764786529971` y Caro `1615118622763727`, asignadas al usuario del sistema "Servidor n8n" con "Ver rendimiento") |
+
+## Acceso por API (para que Claude lea los datos)
+
+Con la misma contraseña del panel, mandada en el header `X-Admin-Key`, se puede leer todo desde `https://gravity-studios.com/api/agencia/…`.
+- `cliente` es `all`, `gravity`, `caro` o `guille`.
+- `desde` y `hasta` van en UTC, con formato `YYYY-MM-DD HH:MM:SS`. Si no se mandan, se toman los últimos 7 días.
+
+| GET | Qué devuelve |
+|---|---|
+| `clientes` | Clientes y estado de las ingestas |
+| `resumen?cliente=&desde=&hasta=` | Tarjetas, series por día, embudo corto y "Requiere atención" |
+| `bot?cliente=&desde=&hasta=` | Embudo por fase, dónde se quedan, canales, etiquetas, citas y anuncios |
+| `instagram?cliente=&desde=&hasta=` | Cuentas, publicaciones, trials por creativo, TikTok y YouTube |
+| `anuncios?cliente=&semana=AAAA-MM-DD` | La semana que arranca ese lunes: una fila por creativo, con lo de Meta y lo del bot |
+| `crm?cliente=&q=&estado=&canal=&temp=&offset=` | Lista de personas del CRM |
+| `persona?id=` | Ficha: identidades, estado y línea de tiempo |
+| `sugerencias?cliente=` | Posibles duplicados |
+
+Los POST (`unir`, `separar`, `rechazar`, `estado`, `creativo`, `reconstruir`) **cambian datos**: Claude no los usa sin que se lo pidan.
+
+Ejemplo en PowerShell, con la contraseña guardada en la variable `$env:PANEL_KEY`:
+```
+Invoke-RestMethod "https://gravity-studios.com/api/agencia/resumen?cliente=all" -Headers @{ 'X-Admin-Key' = $env:PANEL_KEY }
+```
 
 ## CRM: una persona, todos sus canales
 

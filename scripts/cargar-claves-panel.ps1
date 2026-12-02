@@ -10,6 +10,7 @@
 #                         (la usan el recurso y la IA que une perfiles de Instagram y WhatsApp)
 #
 # Para repetir solo algunos pasos:  -Pasos ingesta,ia,meta   (admin, ingesta, ia, meta)
+# Para sumar a alguien del equipo con su propia contraseña:  -Pasos usuario   (ADMIN_KEY_<NOMBRE>)
 #   4. META_ADS_TOKEN     opcional: si ya lo tenés, lo pegás                   -> GitHub
 
 param([string[]]$Pasos = @('admin', 'ingesta', 'ia', 'meta'))
@@ -48,6 +49,23 @@ do {
   elseif ($admin.Length -lt 12) { Write-Host 'Muy corta: usá 12 caracteres o más.' -ForegroundColor Red; $otra = $null }
 } while ($admin -ne $otra)
 Poner-En-Worker 'ADMIN_KEY' $admin
+}
+
+Write-Host ''
+if ($Pasos -contains 'usuario') {
+Write-Host '== Usuario extra del panel (ADMIN_KEY_<NOMBRE>) ==' -ForegroundColor Yellow
+Write-Host 'Otra persona del equipo con su propia contraseña (mismo acceso que la tuya).'
+do { $nombre = (Read-Host 'Nombre (solo letras, ej. tomas)').Trim().ToUpper() } while ($nombre -notmatch '^[A-Z0-9]{2,20}$')
+Write-Host 'Que la escriba esa persona, o Enter para generar una al azar.'
+$clave = Leer-Secreto "Contraseña de $nombre (12 caracteres o más)"
+if (-not $clave) {
+  $bytes = New-Object byte[] 18
+  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+  $clave = [Convert]::ToBase64String($bytes).Replace('+', 'x').Replace('/', 'y')
+  Write-Host "  Contraseña generada (pasásela en privado, no se vuelve a mostrar): $clave" -ForegroundColor Cyan
+} elseif ($clave.Length -lt 12) { throw 'Muy corta: usá 12 caracteres o más.' }
+Poner-En-Worker "ADMIN_KEY_$nombre" $clave
+Write-Host "  Para sacarle el acceso:  npx.cmd wrangler secret delete ADMIN_KEY_$nombre" -ForegroundColor DarkGray
 }
 
 Write-Host ''
