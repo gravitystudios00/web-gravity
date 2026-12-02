@@ -15,7 +15,7 @@
  * desde/hasta: "YYYY-MM-DD HH:MM:SS" en UTC (el panel convierte desde la hora de Argentina).
  */
 import { empty, json, readJson } from './util.js';
-import { usuarioAdmin } from './recurso/admin.js';
+import { altaUsuario, usuarioAdmin } from './recurso/admin.js';
 import { ESTADOS, datosPersona, recalcularPersonas, separar, unir, sembrarWeb } from './crm.js';
 import { claveCreativo } from './ingesta.js';
 
@@ -41,8 +41,14 @@ const todas = async (db, sql, ...args) => (await db.prepare(sql).bind(...args).a
 const una = (db, sql, ...args) => db.prepare(sql).bind(...args).first();
 
 export async function agencia(request, env, ctx, url) {
-  if (!usuarioAdmin(request, env)) return json({ error: 'Clave incorrecta.' }, 401);
   if (!env.DB) return json({ error: 'Sin base.' }, 500);
+  // Alta con invitación de un solo uso: no pide clave de admin.
+  if (url.pathname === '/api/agencia/alta') {
+    if (request.method !== 'POST') return empty(405);
+    const r = await altaUsuario(env, await readJson(request).catch(() => null));
+    return json(r.error ? { error: r.error } : { ok: true, nombre: r.nombre }, r.status);
+  }
+  if (!(await usuarioAdmin(request, env))) return json({ error: 'Clave incorrecta.' }, 401);
   const db = env.DB;
   const ruta = url.pathname.slice('/api/agencia/'.length);
   const p = url.searchParams;

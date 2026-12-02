@@ -147,7 +147,7 @@ async function listaPersonas(env, url) {
 
 export async function panel(request, env, url) {
   if (request.method !== 'GET') return empty(405);
-  if (!usuarioAdmin(request, env)) return json({ error: 'Clave incorrecta.' }, 401);
+  if (!(await usuarioAdmin(request, env))) return json({ error: 'Clave incorrecta.' }, 401);
   if (!env.DB) return json({ error: 'Sin base de datos.' }, 500);
 
   const ruta = url.pathname.slice('/api/panel/'.length);

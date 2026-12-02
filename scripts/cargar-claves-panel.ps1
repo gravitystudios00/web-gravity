@@ -10,7 +10,8 @@
 #                         (la usan el recurso y la IA que une perfiles de Instagram y WhatsApp)
 #
 # Para repetir solo algunos pasos:  -Pasos ingesta,ia,meta   (admin, ingesta, ia, meta)
-# Para sumar a alguien del equipo con su propia contraseña:  -Pasos usuario   (ADMIN_KEY_<NOMBRE>)
+# Para sumar a alguien del equipo con su propia contraseña:  -Pasos invitacion  (se da de alta solo, con el prompt de docs\panel-alta-claude.md)
+#   o, cargando vos la contraseña:                            -Pasos usuario     (ADMIN_KEY_<NOMBRE>)
 #   4. META_ADS_TOKEN     opcional: si ya lo tenés, lo pegás                   -> GitHub
 
 param([string[]]$Pasos = @('admin', 'ingesta', 'ia', 'meta'))
@@ -66,6 +67,20 @@ if (-not $clave) {
 } elseif ($clave.Length -lt 12) { throw 'Muy corta: usá 12 caracteres o más.' }
 Poner-En-Worker "ADMIN_KEY_$nombre" $clave
 Write-Host "  Para sacarle el acceso:  npx.cmd wrangler secret delete ADMIN_KEY_$nombre" -ForegroundColor DarkGray
+}
+
+Write-Host ''
+if ($Pasos -contains 'invitacion') {
+Write-Host '== Invitación al panel (un solo uso, vence en 72 h) ==' -ForegroundColor Yellow
+do { $nombre = (Read-Host 'Nombre de la persona (solo letras, ej. tomas)').Trim().ToLower() } while ($nombre -notmatch '^[a-z0-9]{2,20}$')
+$bytes = New-Object byte[] 24
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+$codigo = ([Convert]::ToBase64String($bytes)).Replace('+', '-').Replace('/', '_').TrimEnd('=')
+$hash = -join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($codigo)) | ForEach-Object { $_.ToString('x2') })
+npx.cmd wrangler d1 execute gravity-recurso --remote --command "INSERT INTO panel_invitaciones (hash, nombre, vence) VALUES ('$hash', '$nombre', datetime('now', '+72 hours'))" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'No se pudo guardar la invitación.' }
+Write-Host "  Invitación para ${nombre}: $codigo" -ForegroundColor Cyan
+Write-Host '  Mandásela junto con el prompt de alta (docs\panel-alta-claude.md). Sirve una sola vez.' -ForegroundColor DarkGray
 }
 
 Write-Host ''

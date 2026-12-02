@@ -17,20 +17,54 @@ export function mismaClave(a, b) {
   return diff === 0;
 }
 
+export async function sha256(texto) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texto));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /**
- * Claves de admin: ADMIN_KEY (Juan) y una por persona del equipo con el
- * secret ADMIN_KEY_<NOMBRE> (ej. ADMIN_KEY_TOMAS). Devuelve de quién es la
- * clave del header, o null. Para sacarle el acceso a alguien se borra su secret.
+ * Claves de admin. Devuelve de quién es la clave del header X-Admin-Key, o null:
+ *   - ADMIN_KEY (Juan) y secrets ADMIN_KEY_<NOMBRE> (ej. ADMIN_KEY_TOMAS);
+ *   - usuarios de la tabla panel_usuarios (alta con invitación, /api/agencia/alta),
+ *     con el formato "<nombre>.<secreto>". Para sacarle el acceso a alguien se
+ *     borra su secret o su fila.
  */
-export function usuarioAdmin(request, env) {
+export async function usuarioAdmin(request, env) {
   const dada = request.headers.get('X-Admin-Key') || '';
-  if (!dada) return null;
+  if (!dada || dada.length > 200) return null;
   let quien = null;
   for (const [nombre, valor] of Object.entries(env)) {
     const m = /^ADMIN_KEY(?:_([A-Z0-9]+))?$/.exec(nombre);
     if (m && typeof valor === 'string' && valor.length >= 12 && mismaClave(dada, valor)) quien = (m[1] || 'juan').toLowerCase();
   }
-  return quien;
+  if (quien) return quien;
+  const m = /^([a-z0-9]{2,20})\.(.{24,})$/.exec(dada);
+  if (!m || !env.DB) return null;
+  const u = await env.DB.prepare('SELECT sal, hash FROM panel_usuarios WHERE nombre = ?').bind(m[1]).first().catch(() => null);
+  if (!u || !mismaClave(await sha256(u.sal + m[2]), u.hash)) return null;
+  return m[1];
+}
+
+/**
+ * Alta de un usuario con invitación (POST /api/agencia/alta, sin clave de admin).
+ * Body: { invitacion, clave }. La invitación es de un solo uso y vence.
+ * Devuelve el nombre: la clave a usar en X-Admin-Key es "<nombre>.<clave>".
+ */
+export async function altaUsuario(env, body) {
+  const inv = String(body?.invitacion || '').trim();
+  const clave = String(body?.clave || '');
+  if (!/^[A-Za-z0-9_-]{20,80}$/.test(inv)) return { status: 400, error: 'Invitación inválida.' };
+  if (clave.length < 24 || clave.length > 120) return { status: 400, error: 'La contraseña tiene que tener entre 24 y 120 caracteres.' };
+  const h = await sha256(inv);
+  const fila = await env.DB.prepare(
+    "UPDATE panel_invitaciones SET usada = datetime('now') WHERE hash = ? AND usada IS NULL AND vence > datetime('now') RETURNING nombre",
+  ).bind(h).first();
+  if (!fila) return { status: 403, error: 'La invitación no existe, ya se usó o venció.' };
+  const sal = crypto.randomUUID();
+  await env.DB.prepare(
+    'INSERT INTO panel_usuarios (nombre, sal, hash) VALUES (?, ?, ?) ON CONFLICT(nombre) DO UPDATE SET sal = excluded.sal, hash = excluded.hash',
+  ).bind(fila.nombre, sal, await sha256(sal + clave)).run();
+  return { status: 200, nombre: fila.nombre };
 }
 
 const LISTA = `
@@ -57,7 +91,7 @@ function fila(r) {
 
 export async function admin(request, env, url, ruta) {
   if (request.method !== 'GET') return empty(405);
-  if (!usuarioAdmin(request, env)) return json({ error: 'Clave incorrecta.' }, 401);
+  if (!(await usuarioAdmin(request, env))) return json({ error: 'Clave incorrecta.' }, 401);
 
   if (ruta === 'resumen') {
     const q = (where) =>
