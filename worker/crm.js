@@ -381,7 +381,11 @@ async function recalcularTanda(db, ids) {
     if (ultima?.no_show) estado = 'no_vino';
     else if (ultima) estado = ultima.inicio && ultima.inicio < t ? 'cita_realizada' : 'agendado';
     else if (cs.length) estado = 'cancelo';
-    else if (bot.some((b) => b.agendada_at)) estado = 'agendado';
+    else if (bot.some((b) => b.agendada_at)) {
+      // Cita que solo está en la ficha del contacto (antes de que existiera bot_cita).
+      const b = bot.filter((x) => x.agendada_at && x.cita_inicio).sort((x, y) => String(x.cita_inicio).localeCompare(String(y.cita_inicio))).pop();
+      estado = b?.cita_estado === 'cancelada' ? 'cancelo' : b && b.cita_inicio < t ? 'cita_realizada' : 'agendado';
+    }
     else if (bot.some((b) => b.modo === 'cerrado' || b.modo === 'silencio') || etiquetas.includes('no_paciente')) estado = 'cerrado';
     else if (etiquetas.some((e) => listoTags.includes(e)) || eligioHorario || fase >= 4) estado = 'listo';
     else if (fase >= (cfg.calificado ?? 2) || quiz) estado = 'calificado';

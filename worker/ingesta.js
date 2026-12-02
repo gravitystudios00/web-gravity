@@ -292,6 +292,31 @@ const BOT = {
     return [];
   },
 
+  /** Comentarios de Instagram respondidos con DM automático (bot_comentarios). */
+  async comentarios(db, filas) {
+    const palabra = (t) =>
+      String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+        .replace(/[^a-z0-9ñ ]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) || null;
+    const usuario = (u) => String(u || '').trim().replace(/^@/, '').toLowerCase().slice(0, 40) || null;
+    await enTandas(
+      db,
+      filas
+        .filter((r) => r.comment_id && cliente(r.cliente))
+        .map((r) =>
+          db
+            .prepare(
+              `INSERT INTO bot_comentario (comment_id, cliente, media_id, usuario, igsid, palabra, dm_enviado, comentado_at, creado)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT (comment_id) DO UPDATE SET igsid = COALESCE(excluded.igsid, bot_comentario.igsid),
+                 dm_enviado = excluded.dm_enviado`
+            )
+            .bind(s(r.comment_id, 60), cliente(r.cliente), s(r.media_id, 60), usuario(r.usuario), s(r.igsid, 60),
+              palabra(r.texto), r.dm_enviado ? 1 : 0, f(r.comentado_at || r.creado_at), f(r.creado_at))
+        )
+    );
+    return [];
+  },
+
   /** Nombres de los anuncios (tabla anuncios del servidor). */
   async anuncios(db, filas) {
     await enTandas(

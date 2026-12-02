@@ -37,6 +37,16 @@ function rango(url) {
 const porCliente = (cliente, col = 'cliente') =>
   cliente && cliente !== 'all' ? { sql: ` AND ${col} = ?`, args: [cliente] } : { sql: '', args: [] };
 
+/**
+ * Citas: la tabla bot_cita más las citas que solo están en la ficha del contacto
+ * (bot_contacto.cita_*). Los bots empezaron a llenar bot_cita a fines de noviembre de 2026;
+ * las anteriores quedaron solo en la ficha.
+ */
+const CITAS = `(SELECT cliente, contacto, origen, estado, inicio, creado, no_show, pago_estado FROM bot_cita
+  UNION ALL
+  SELECT b.cliente, b.contacto, 'bot', b.cita_estado, b.cita_inicio, b.agendada_at, 0, NULL FROM bot_contacto b
+  WHERE b.agendada_at IS NOT NULL AND b.cita_inicio IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM bot_cita k WHERE k.cliente = b.cliente AND k.contacto = b.contacto))`;
 const todas = async (db, sql, ...args) => (await db.prepare(sql).bind(...args).all()).results;
 const una = (db, sql, ...args) => db.prepare(sql).bind(...args).first();
 
@@ -114,7 +124,7 @@ async function numeros(db, cliente, desde, hasta) {
        (SELECT SUM(canal = 'ig') ${conv}) AS instagram,
        (SELECT COUNT(*) FROM bot_contacto WHERE agendada_at >= ? AND agendada_at < ?${c.sql})
          + (SELECT COUNT(*) FROM bot_cita WHERE origen = 'calendly' AND contacto IS NULL AND creado >= ? AND creado < ?${c.sql}) AS agendados,
-       (SELECT COUNT(*) FROM bot_cita WHERE estado <> 'cancelada' AND no_show = 0 AND inicio >= ? AND inicio < ?
+       (SELECT COUNT(*) FROM ${CITAS} WHERE estado <> 'cancelada' AND no_show = 0 AND inicio >= ? AND inicio < ?
           AND inicio < datetime('now')${c.sql}) AS asistieron,
        (SELECT SUM(gasto) FROM ads_dia WHERE fecha >= date(?, ${AR}) AND fecha <= date(?, ${AR})${c.sql}) AS gasto,
        -- Seguidores netos: suma de seguidores nuevos por día (follower_count de la API).
@@ -250,7 +260,7 @@ async function bot(db, cliente, { desde, hasta }) {
     `SELECT COUNT(*) AS total, SUM(estado = 'confirmada') AS confirmadas, SUM(no_show = 1) AS no_vino,
        SUM(estado = 'cancelada') AS canceladas, SUM(estado <> 'cancelada' AND inicio < datetime('now') AND no_show = 0) AS realizadas,
        SUM(pago_estado = 'recibido') AS pagadas, SUM(pago_estado IN ('pendiente', 'vencido', 'revisar')) AS pago_pendiente
-     FROM bot_cita WHERE creado >= ? AND creado < ?${c.sql}`,
+     FROM ${CITAS} WHERE creado >= ? AND creado < ?${c.sql}`,
     ...args
   );
   // Tiempo de respuesta del equipo: desde que el contacto pasa a una persona hasta el primer mensaje del equipo.
@@ -303,7 +313,63 @@ async function instagram(db, cliente, { desde, hasta }) {
      ORDER BY COALESCE(t.publicado, '') DESC LIMIT 300`,
     ...c.args
   );
-  return { dias, cuentas, publicaciones, trials };
+  return { dias, cuentas, publicaciones, trials, comentarios: await comentarios(db, cliente, { desde, hasta }) };
+}
+
+/**
+ * Qué publicación y qué palabra terminan en agendas. Cada comentario respondido por el bot
+ * (bot_comentario) se cruza con su persona del CRM por el DM ("ig:<igsid>") o por el usuario
+ * de IG; así cuenta aunque haya agendado después por WhatsApp. Las palabras de WhatsApp salen
+ * del origen del contacto ("yo", "info"…). Se cuentan personas, no comentarios.
+ */
+const CALIFICADOS = `('calificado', 'listo', 'agendado', 'cita_realizada', 'no_vino', 'cancelo', 'cliente')`;
+const AGENDADOS = `('agendado', 'cita_realizada', 'no_vino', 'cancelo', 'cliente')`;
+async function comentarios(db, cliente, { desde, hasta }) {
+  const c = porCliente(cliente, 'k.cliente');
+  const base = `WITH k AS (
+      SELECT k.cliente, k.media_id, k.palabra, k.igsid, k.comentado_at,
+        COALESCE(k.igsid, k.usuario, k.comment_id) AS quien,
+        (SELECT i.persona_id FROM crm_identidad i WHERE i.cliente = k.cliente
+           AND ((i.tipo = 'bot' AND i.valor = 'ig:' || k.igsid) OR (i.tipo = 'igu' AND i.valor = k.usuario)) LIMIT 1) AS pid,
+        EXISTS (SELECT 1 FROM bot_contacto b WHERE b.cliente = k.cliente AND b.contacto = 'ig:' || k.igsid) AS respondio
+      FROM bot_comentario k WHERE k.comentado_at >= ? AND k.comentado_at < ?${c.sql}),
+    j AS (SELECT k.*, COALESCE(p.estado_manual, p.estado) AS estado FROM k LEFT JOIN crm_persona p ON p.id = k.pid)`;
+  const cuentas = `COUNT(DISTINCT quien) AS personas, COUNT(*) AS comentarios,
+      COUNT(DISTINCT CASE WHEN respondio THEN quien END) AS respondieron,
+      COUNT(DISTINCT CASE WHEN estado IN ${CALIFICADOS} THEN quien END) AS calificados,
+      COUNT(DISTINCT CASE WHEN estado IN ${AGENDADOS} THEN quien END) AS agendados`;
+  const cw = porCliente(cliente, 'b.cliente');
+  const [pubs, palabras, whatsapp] = (
+    await db.batch([
+      db.prepare(
+        `${base} SELECT j.media_id, j.cliente, ${cuentas}, GROUP_CONCAT(DISTINCT j.palabra) AS palabras,
+           MIN(j.comentado_at) AS primero, p.link, p.fecha, p.tipo, substr(p.texto, 1, 120) AS texto, p.vistas
+         FROM j LEFT JOIN publicaciones p ON p.id = j.media_id
+         GROUP BY j.media_id ORDER BY agendados DESC, respondieron DESC, personas DESC LIMIT 50`
+      ).bind(desde, hasta, ...c.args),
+      db.prepare(
+        `${base} SELECT 'Comentario en IG' AS canal, palabra, ${cuentas} FROM j
+         GROUP BY palabra ORDER BY agendados DESC, personas DESC LIMIT 30`
+      ).bind(desde, hasta, ...c.args),
+      // WhatsApp: la palabra con la que escribió primero (origen del contacto).
+      db.prepare(
+        `SELECT 'WhatsApp' AS canal, b.origen AS palabra, COUNT(*) AS personas, COUNT(*) AS comentarios, COUNT(*) AS respondieron,
+           SUM(COALESCE(p.estado_manual, p.estado) IN ${CALIFICADOS}) AS calificados,
+           SUM(b.agendada_at IS NOT NULL OR COALESCE(p.estado_manual, p.estado) IN ${AGENDADOS}) AS agendados
+         FROM bot_contacto b
+         LEFT JOIN crm_identidad i ON i.cliente = b.cliente AND i.tipo = 'bot' AND i.valor = b.contacto
+         LEFT JOIN crm_persona p ON p.id = i.persona_id
+         WHERE b.canal = 'wa' AND b.creado >= ? AND b.creado < ? AND b.origen IS NOT NULL
+           AND b.origen NOT IN ('organico', 'comentario')${cw.sql}
+         GROUP BY b.origen ORDER BY agendados DESC, personas DESC LIMIT 30`
+      ).bind(desde, hasta, ...cw.args),
+    ])
+  ).map((r) => r.results);
+  const total = pubs.reduce(
+    (a, p) => ({ personas: a.personas + p.personas, respondieron: a.respondieron + p.respondieron, agendados: a.agendados + p.agendados }),
+    { personas: 0, respondieron: 0, agendados: 0 }
+  );
+  return { publicaciones: pubs, palabras: [...palabras, ...whatsapp], total };
 }
 
 /* --- Anuncios por creativo ------------------------------------------------------------- */

@@ -342,8 +342,45 @@ async function vistaInstagram() {
     <header class="card__head"><div><h2>Publicaciones</h2><p>Últimos 30 días antes del período. "A 7 días" compara cada pieza a la misma edad.</p></div></header>
     ${ig.length ? tablaPublicaciones(ig) : '<p class="vacio">Sin publicaciones medidas.</p>'}
   </article>
+  ${bloqueComentarios(r.comentarios)}
   ${trials ? `<h2 class="seccion">Trials por creativo</h2><div class="grid grid--3">${trials}</div>` : ''}
   ${otras.length ? `<article class="card"><header class="card__head"><div><h2>TikTok y YouTube</h2><p>Comparado con el mismo video en Instagram</p></div></header>${tablaOtras(otras, ig)}</article>` : ''}`;
+}
+
+/** Comentarios con palabra clave → DM del bot → agenda, por publicación y por palabra. */
+function bloqueComentarios(c: any) {
+  if (!c) return '';
+  const tasa = (a: number, b: number) => (b ? pct(a / b, 0) : '—');
+  const pubs = (c.publicaciones || [])
+    .map(
+      (p: any) => `<tr>
+      <td>${p.fecha ? fecha(p.fecha, { day: 'numeric', month: 'short' }) : '—'}</td>
+      <td class="texto">${p.link ? `<a href="${esc(p.link)}" target="_blank" rel="noopener">${esc((p.texto || '').slice(0, 70) || p.tipo || 'Publicación')}</a>` : `<span>Publicación ${esc(String(p.media_id || '').slice(-6))}</span>`}
+        ${(p.palabras || '').split(',').filter(Boolean).slice(0, 3).map((w: string) => `<span class="tag">${esc(w)}</span>`).join('')}</td>
+      <td class="n">${num(p.personas)}</td><td class="n">${num(p.respondieron)}</td><td class="n">${num(p.calificados)}</td>
+      <td class="n"><b>${num(p.agendados)}</b></td><td class="n">${tasa(p.agendados, p.personas)}</td></tr>`
+    )
+    .join('');
+  const palabras = (c.palabras || [])
+    .map(
+      (w: any) => `<tr><td class="texto"><b>${esc(w.palabra || '—')}</b></td><td>${esc(w.canal)}</td>
+      <td class="n">${num(w.personas)}</td><td class="n">${w.canal === 'WhatsApp' ? '—' : num(w.respondieron)}</td><td class="n">${num(w.calificados)}</td>
+      <td class="n"><b>${num(w.agendados)}</b></td><td class="n">${tasa(w.agendados, w.personas)}</td></tr>`
+    )
+    .join('');
+  const cab = (primera: string, segunda: string) =>
+    `<thead><tr><th>${primera}</th><th>${segunda}</th><th class="n">Personas</th><th class="n">Respondieron el DM</th><th class="n">Calificados</th><th class="n">Agendaron</th><th class="n">Tasa</th></tr></thead>`;
+  return `<h2 class="seccion">Comentarios que agendan</h2>
+  <div class="grid grid--2">
+    <article class="card">
+      <header class="card__head"><div><h2>Por palabra</h2><p>Comentó la palabra en IG o escribió con ella por WhatsApp, y terminó agendando (por IG o por WhatsApp)</p></div></header>
+      ${palabras ? `<div class="tabla"><table>${cab('Palabra', 'Canal')}<tbody>${palabras}</tbody></table></div>` : '<p class="vacio">Sin comentarios ni palabras clave en el período.</p>'}
+    </article>
+    <article class="card">
+      <header class="card__head"><div><h2>Por publicación</h2><p>${num(c.total?.personas)} personas comentaron · ${num(c.total?.respondieron)} respondieron el DM · ${num(c.total?.agendados)} agendaron</p></div></header>
+      ${pubs ? `<div class="tabla"><table>${cab('Fecha', 'Publicación')}<tbody>${pubs}</tbody></table></div>` : '<p class="vacio">Sin comentarios respondidos por el bot en el período.</p>'}
+    </article>
+  </div>`;
 }
 
 function tablaPublicaciones(ps: any[]) {
