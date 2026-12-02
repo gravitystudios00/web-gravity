@@ -239,6 +239,8 @@ import Base from '../../layouts/Base.astro';
   .aviso { padding: var(--g-space-3) var(--g-space-4); border-radius: var(--g-radius-md); background: rgba(240, 166, 60, 0.12); color: var(--g-amber-400); }
   .enlazar { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--g-space-2); }
   .enlazar li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--g-space-3); align-items: center; }
+  .tabla:not(.tabla--todas) tr.extra { display: none; }
+  .ver-todas { margin-top: var(--g-space-3); }
   .web { width: 100%; height: calc(100vh - 14rem); min-height: 40rem; border: var(--g-border-width) solid var(--g-hairline); border-radius: var(--g-radius-xl); background: var(--g-surface); }
 
   /* CRM */

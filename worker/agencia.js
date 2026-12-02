@@ -16,7 +16,7 @@
  */
 import { empty, json, readJson } from './util.js';
 import { mismaClave } from './recurso/admin.js';
-import { ESTADOS, datosPersona, recalcular, separar, unir, vincularWeb } from './crm.js';
+import { ESTADOS, datosPersona, recalcularPersonas, separar, unir, sembrarWeb } from './crm.js';
 import { claveCreativo } from './ingesta.js';
 
 const FECHA_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
@@ -98,47 +98,38 @@ async function ingestasCaidas(db) {
 /* --- Números de un período ---------------------------------------------------------- */
 
 async function numeros(db, cliente, desde, hasta) {
+  // Una sola consulta (D1 cuenta consultas por pedido: 50 en el plan gratis).
   const c = porCliente(cliente);
-  const conv = await una(
+  const conv = `FROM bot_contacto b WHERE creado >= ? AND creado < ? AND etiquetas NOT LIKE '%"contacto_previo"%'${c.sql}`;
+  const r = await una(
     db,
-    `SELECT COUNT(*) AS conversaciones,
-       SUM(fase >= COALESCE((SELECT json_extract(config, '$.calificado') FROM clientes k WHERE k.slug = b.cliente), 2)) AS calificados,
-       SUM(canal = 'ig') AS instagram
-     FROM bot_contacto b WHERE creado >= ? AND creado < ? AND etiquetas NOT LIKE '%"contacto_previo"%'${c.sql}`,
-    desde, hasta, ...c.args
+    `SELECT
+       (SELECT COUNT(*) ${conv}) AS conversaciones,
+       (SELECT SUM(fase >= COALESCE((SELECT json_extract(config, '$.calificado') FROM clientes k WHERE k.slug = b.cliente), 2)) ${conv}) AS calificados,
+       (SELECT SUM(canal = 'ig') ${conv}) AS instagram,
+       (SELECT COUNT(*) FROM bot_contacto WHERE agendada_at >= ? AND agendada_at < ?${c.sql})
+         + (SELECT COUNT(*) FROM bot_cita WHERE origen = 'calendly' AND contacto IS NULL AND creado >= ? AND creado < ?${c.sql}) AS agendados,
+       (SELECT COUNT(*) FROM bot_cita WHERE estado <> 'cancelada' AND no_show = 0 AND inicio >= ? AND inicio < ?
+          AND inicio < datetime('now')${c.sql}) AS asistieron,
+       (SELECT SUM(gasto) FROM ads_dia WHERE fecha >= date(?, ${AR}) AND fecha <= date(?, ${AR})${c.sql}) AS gasto,
+       -- Seguidores netos: suma de seguidores nuevos por día (follower_count de la API).
+       (SELECT SUM(seguidores_nuevos) FROM ig_dia WHERE fecha >= date(?, ${AR}) AND fecha <= date(?, ${AR})${c.sql}) AS netos,
+       (SELECT SUM(alcance) FROM ig_dia WHERE fecha >= date(?, ${AR}) AND fecha <= date(?, ${AR})${c.sql}) AS alcance,
+       (SELECT SUM(vistas) FROM ig_dia WHERE fecha >= date(?, ${AR}) AND fecha <= date(?, ${AR})${c.sql}) AS vistas`,
+    ...Array.from({ length: 10 }, () => [desde, hasta, ...c.args]).flat()
   );
-  const ag = await una(
-    db,
-    `SELECT (SELECT COUNT(*) FROM bot_contacto WHERE agendada_at >= ? AND agendada_at < ?${c.sql})
-          + (SELECT COUNT(*) FROM bot_cita WHERE origen = 'calendly' AND contacto IS NULL AND creado >= ? AND creado < ?${c.sql}) AS agendados,
-            (SELECT COUNT(*) FROM bot_cita WHERE estado <> 'cancelada' AND no_show = 0 AND inicio >= ? AND inicio < ?
-               AND inicio < datetime('now')${c.sql}) AS asistieron`,
-    desde, hasta, ...c.args, desde, hasta, ...c.args, desde, hasta, ...c.args
-  );
-  const gasto = await una(
-    db,
-    `SELECT SUM(gasto) AS gasto FROM ads_dia WHERE fecha >= date(?, ${AR}) AND fecha <= date(?, ${AR})${c.sql}`,
-    desde, hasta, ...c.args
-  );
-  // Seguidores netos: suma de seguidores nuevos por día (follower_count de la API).
-  const seg = await una(
-    db,
-    `SELECT SUM(seguidores_nuevos) AS netos, SUM(alcance) AS alcance, SUM(vistas) AS vistas FROM ig_dia
-     WHERE fecha >= date(?, ${AR}) AND fecha <= date(?, ${AR})${c.sql}`,
-    desde, hasta, ...c.args
-  );
-  const agendados = ag?.agendados || 0;
+  const agendados = r?.agendados || 0;
   return {
-    conversaciones: conv?.conversaciones || 0,
-    calificados: conv?.calificados || 0,
-    instagram: conv?.instagram || 0,
+    conversaciones: r?.conversaciones || 0,
+    calificados: r?.calificados || 0,
+    instagram: r?.instagram || 0,
     agendados,
-    asistieron: ag?.asistieron || 0,
-    gasto: gasto?.gasto ?? null,
-    costo_agendado: gasto?.gasto && agendados ? gasto.gasto / agendados : null,
-    seguidores: seg?.netos ?? null,
-    alcance: seg?.alcance ?? null,
-    vistas: seg?.vistas ?? null,
+    asistieron: r?.asistieron || 0,
+    gasto: r?.gasto ?? null,
+    costo_agendado: r?.gasto && agendados ? r.gasto / agendados : null,
+    seguidores: r?.netos ?? null,
+    alcance: r?.alcance ?? null,
+    vistas: r?.vistas ?? null,
   };
 }
 
@@ -353,8 +344,12 @@ async function filasSemana(db, cliente, { lunes, domingo }) {
      GROUP BY b.cliente, b.anuncio_id`,
     desde, hasta, ...porCliente(cliente, 'b.cliente').args
   );
-  const creativos = await todas(db, `SELECT * FROM creativos WHERE 1 = 1${porCliente(cliente).sql}`, ...porCliente(cliente).args);
-  const mapa = await todas(db, `SELECT * FROM ads_creativo WHERE 1 = 1${porCliente(cliente).sql}`, ...porCliente(cliente).args);
+  const [creativos, mapa] = (
+    await db.batch([
+      db.prepare(`SELECT id, cliente, titulo, clave, url, formato FROM creativos WHERE 1 = 1${porCliente(cliente).sql}`).bind(...porCliente(cliente).args),
+      db.prepare(`SELECT * FROM ads_creativo WHERE 1 = 1${porCliente(cliente).sql}`).bind(...porCliente(cliente).args),
+    ])
+  ).map((r) => r.results);
   const creativoDe = (cli, clave) => {
     const m = mapa.find((x) => x.cliente === cli && x.creativo_clave === clave);
     return creativos.find((k) => k.cliente === cli && (m ? k.id === m.creativo_id : k.clave === clave)) || null;
@@ -602,7 +597,7 @@ async function acciones(ruta, request, env, ctx) {
     const estado = body.estado === null || body.estado === '' ? null : ESTADOS[body.estado] ? body.estado : undefined;
     if (estado !== undefined) await db.prepare('UPDATE crm_persona SET estado_manual = ? WHERE id = ?').bind(estado, id).run();
     if (typeof body.nota === 'string') await db.prepare('UPDATE crm_persona SET nota = ? WHERE id = ?').bind(body.nota.slice(0, 2000) || null, id).run();
-    await recalcular(db, id);
+    await recalcularPersonas(db, [id]);
     return json({ ok: true });
   }
   if (ruta === 'creativo') {
@@ -619,12 +614,11 @@ async function acciones(ruta, request, env, ctx) {
     return json({ ok: true });
   }
   if (ruta === 'reconstruir') {
-    // Pasa al CRM a todas las personas de la web y recalcula todo (una vez, o después de cambiar reglas).
-    const { results: web } = await db.prepare('SELECT id FROM personas ORDER BY id').all();
-    for (const w of web) await vincularWeb(env, w.id, { recalc: false });
+    // Suma al CRM las personas de la web que falten y recalcula todos los estados (después de cambiar reglas).
+    await sembrarWeb(env);
     const { results: todasP } = await db.prepare('SELECT id FROM crm_persona WHERE unida_a IS NULL').all();
-    for (const x of todasP) await recalcular(db, x.id);
-    return json({ ok: true, web: web.length, personas: todasP.length });
+    await recalcularPersonas(db, todasP.map((x) => x.id));
+    return json({ ok: true, personas: todasP.length });
   }
   return empty(404);
 }

@@ -14,6 +14,9 @@
  * unen solas. Instagram ↔ WhatsApp sin dato en común se resuelve por nombre:
  * candidatos por parecido y la IA decide (unificarPendientes). Si está segura
  * une, si duda queda como sugerencia. Toda unión se puede deshacer (separar).
+ *
+ * Todo se hace en bloque (pocas consultas y db.batch, que cuenta como una):
+ * D1 permite 50 consultas por pedido en el plan gratis y 1000 en el pago.
  */
 import Anthropic from '@anthropic-ai/sdk';
 
@@ -34,50 +37,107 @@ const email = (v) => {
 };
 const ahora = () => new Date().toISOString().replace('T', ' ').slice(0, 19);
 const max = (...v) => v.filter(Boolean).sort().pop() || null;
+const J = (v) => JSON.stringify(v);
+const todas = async (db, sql, ...args) => (await db.prepare(sql).bind(...args).all()).results;
+async function enTandas(db, stmts) {
+  for (let k = 0; k < stmts.length; k += 200) await db.batch(stmts.slice(k, k + 200));
+}
 
-/* --- Personas e identidades ------------------------------------------------------ */
+/* --- Personas e identidades (en bloque) ---------------------------------------------- */
 
 /**
- * Busca la persona de cualquiera de estas identidades; si no hay, la crea. Si
- * aparecen varias (las une un dato exacto), se juntan en la más vieja.
- * ids: [[tipo, valor], …] (los valores vacíos se ignoran).
+ * grupos: [{ cliente, ids: [[tipo, valor]…], nombre, actividad }]
+ * Cada grupo es "esto es una persona". Los grupos que comparten una identidad
+ * entre sí o con una persona existente se juntan. Devuelve los ids de persona tocados.
  */
-export async function asegurarPersona(db, cliente, ids, { nombre, actividad } = {}) {
-  ids = ids.filter(([, v]) => v);
-  if (!ids.length) return null;
-  const cond = ids.map(() => '(tipo = ? AND valor = ?)').join(' OR ');
-  const { results } = await db
-    .prepare(`SELECT DISTINCT persona_id FROM crm_identidad WHERE cliente = ? AND (${cond}) ORDER BY persona_id`)
-    .bind(cliente, ...ids.flat())
-    .all();
-  let id = results[0]?.persona_id;
-  if (!id) {
-    const r = await db
-      .prepare('INSERT INTO crm_persona (cliente, nombre, ultima_actividad) VALUES (?, ?, ?)')
-      .bind(cliente, nombre || null, actividad || ahora())
-      .run();
-    id = r.meta.last_row_id;
-  } else {
-    for (const otra of results.slice(1)) await unir(db, id, otra.persona_id);
+export async function asegurarPersonas(db, grupos) {
+  grupos = grupos
+    .map((g) => ({ ...g, ids: g.ids.filter(([, v]) => v).map(([t, v]) => [t, String(v).slice(0, 200)]) }))
+    .filter((g) => g.ids.length);
+  if (!grupos.length) return [];
+  const clave = (cli, t, v) => `${cli}|${t}|${v}`;
+  const claves = [...new Set(grupos.flatMap((g) => g.ids.map(([t, v]) => clave(g.cliente, t, v))))];
+
+  // Personas que ya tienen alguna de estas identidades.
+  const existente = new Map();
+  for (let k = 0; k < claves.length; k += 500) {
+    const filas = await todas(
+      db,
+      `SELECT cliente || '|' || tipo || '|' || valor AS k, persona_id FROM crm_identidad
+       WHERE cliente || '|' || tipo || '|' || valor IN (SELECT value FROM json_each(?))`,
+      J(claves.slice(k, k + 500))
+    );
+    for (const f of filas) existente.set(f.k, f.persona_id);
   }
-  await db.batch([
-    ...ids.map(([t, v]) =>
-      db
-        .prepare('INSERT OR IGNORE INTO crm_identidad (persona_id, cliente, tipo, valor) VALUES (?, ?, ?, ?)')
-        .bind(id, cliente, t, String(v).slice(0, 200))
-    ),
-    db
-      .prepare(
-        `UPDATE crm_persona SET nombre = COALESCE(nombre, ?),
-           ultima_actividad = MAX(COALESCE(ultima_actividad, ''), COALESCE(?, '')) WHERE id = ?`
+
+  // Unión de grupos que comparten claves (union-find sobre las claves).
+  const padre = new Map();
+  const raiz = (x) => {
+    while (padre.get(x) !== x) {
+      padre.set(x, padre.get(padre.get(x)));
+      x = padre.get(x);
+    }
+    return x;
+  };
+  for (const k of claves) padre.set(k, k);
+  for (const g of grupos) {
+    const ks = g.ids.map(([t, v]) => clave(g.cliente, t, v));
+    for (const k of ks.slice(1)) padre.set(raiz(k), raiz(ks[0]));
+  }
+  const comps = new Map();
+  for (const g of grupos) {
+    const r = raiz(clave(g.cliente, g.ids[0][0], g.ids[0][1]));
+    if (!comps.has(r)) comps.set(r, { cliente: g.cliente, claves: new Set(), nombre: null, actividad: null });
+    const c = comps.get(r);
+    for (const [t, v] of g.ids) c.claves.add(clave(g.cliente, t, v));
+    c.nombre ||= g.nombre || null;
+    c.actividad = max(c.actividad, g.actividad);
+  }
+
+  // Personas nuevas (en un batch, con RETURNING) y uniones entre existentes.
+  const lista = [...comps.values()];
+  for (const c of lista) {
+    c.pids = [...new Set([...c.claves].map((k) => existente.get(k)).filter(Boolean))].sort((a, b) => a - b);
+  }
+  const nuevas = lista.filter((c) => !c.pids.length);
+  for (let k = 0; k < nuevas.length; k += 200) {
+    const tanda = nuevas.slice(k, k + 200);
+    const res = await db.batch(
+      tanda.map((c) =>
+        db
+          .prepare('INSERT INTO crm_persona (cliente, nombre, ultima_actividad) VALUES (?, ?, ?) RETURNING id')
+          .bind(c.cliente, c.nombre, c.actividad || ahora())
       )
-      .bind(nombre || null, actividad || null, id),
-  ]);
-  return id;
+    );
+    tanda.forEach((c, i) => (c.pids = [res[i].results[0].id]));
+  }
+  for (const c of lista) for (const otra of c.pids.slice(1)) await unir(db, c.pids[0], otra, { recalc: false });
+
+  const stmts = [];
+  for (const c of lista) {
+    const id = c.pids[0];
+    for (const k of c.claves) {
+      if (existente.get(k) === id) continue;
+      const [cli, t, ...v] = k.split('|');
+      stmts.push(
+        db.prepare('INSERT OR IGNORE INTO crm_identidad (persona_id, cliente, tipo, valor) VALUES (?, ?, ?, ?)').bind(id, cli, t, v.join('|'))
+      );
+    }
+    stmts.push(
+      db
+        .prepare(
+          `UPDATE crm_persona SET nombre = COALESCE(nombre, ?),
+             ultima_actividad = MAX(COALESCE(ultima_actividad, ''), COALESCE(?, '')) WHERE id = ?`
+        )
+        .bind(c.nombre, c.actividad, id)
+    );
+  }
+  await enTandas(db, stmts);
+  return lista.map((c) => c.pids[0]);
 }
 
 /** Junta `b` dentro de `a`. Las identidades recuerdan de quién eran, para poder separar. */
-export async function unir(db, a, b) {
+export async function unir(db, a, b, { recalc = true } = {}) {
   if (!a || !b || a === b) return;
   const pb = await db.prepare('SELECT nombre, nota, estado_manual FROM crm_persona WHERE id = ?').bind(b).first();
   if (!pb) return;
@@ -95,7 +155,7 @@ export async function unir(db, a, b) {
     db.prepare('UPDATE crm_persona SET unida_a = ? WHERE id = ?').bind(a, b),
     db.prepare("UPDATE crm_sugerencia SET estado = 'unida' WHERE (a = ? AND b = ?) OR (a = ? AND b = ?)").bind(a, b, b, a),
   ]);
-  await recalcular(db, a);
+  if (recalc) await recalcularPersonas(db, [a]);
 }
 
 /** Deshace la unión de `b`: sus identidades vuelven a ser suyas. */
@@ -107,74 +167,106 @@ export async function separar(db, b) {
     db.prepare('UPDATE crm_persona SET unida_a = NULL WHERE id = ?').bind(b),
     db.prepare("UPDATE crm_sugerencia SET estado = 'rechazada' WHERE (a = ? AND b = ?) OR (a = ? AND b = ?)").bind(p.unida_a, b, b, p.unida_a),
   ]);
-  await recalcular(db, p.unida_a);
-  await recalcular(db, b);
+  await recalcularPersonas(db, [p.unida_a, b]);
   return p.unida_a;
 }
 
 /* --- Vincular lo que llega -------------------------------------------------------- */
 
-/** Contactos del bot que cambiaron → personas. */
-export async function vincularBot(env, tocados) {
-  const db = env.DB;
-  const vistos = new Set();
-  for (const { cliente, contacto } of tocados) {
-    const k = cliente + '|' + contacto;
-    if (vistos.has(k)) continue;
-    vistos.add(k);
-    const c = await db.prepare('SELECT * FROM bot_contacto WHERE cliente = ? AND contacto = ?').bind(cliente, contacto).first();
-    if (!c) continue;
-    const ig = c.contacto.startsWith('ig:');
-    const ids = [
-      ['bot', c.contacto],
-      ['tel', ig ? null : telKey(c.contacto)],
-      ['igu', igu(c.usuario_ig)],
-      ['cw', c.web_id],
-    ];
-    const id = await asegurarPersona(db, cliente, ids, {
-      nombre: c.nombre,
-      actividad: max(c.ultimo_cliente_at, c.ultimo_humano_at, c.creado),
-    });
-    // Gravity: si la persona también está en el registro de la web, se suma.
-    if (cliente === 'gravity' && id) {
-      const w = await db
-        .prepare('SELECT id FROM personas WHERE (cw = ? AND cw IS NOT NULL) OR (telefono IS NOT NULL AND substr(telefono, -10) = ?) LIMIT 1')
-        .bind(c.web_id || '', ig ? '' : telKey(c.contacto) || '')
-        .first();
-      if (w) await vincularWeb(env, w.id, { recalc: false });
-    }
-    if (id) await recalcular(db, id);
-  }
+/** Personas web (registro propio de Gravity) → grupos de identidades. */
+function gruposWeb(personas) {
+  return personas.map((p) => ({
+    cliente: 'gravity',
+    ids: [['web', String(p.id)], ['tel', telKey(p.telefono)], ['email', email(p.email)], ['cw', p.cw], ['igu', igu(p.instagram)]],
+    nombre: p.nombre,
+    actividad: p.actualizado,
+  }));
 }
 
-/** Una persona del registro web (quiz, recurso, Calendly, Cleo) → persona del CRM de Gravity. */
-export async function vincularWeb(env, webId, { recalc = true } = {}) {
+/** Contactos del bot que cambiaron → personas (en bloque). */
+export async function vincularBot(env, tocados) {
+  const db = env.DB;
+  const keys = [...new Set(tocados.map((t) => `${t.cliente}|${t.contacto}`))];
+  const filas = [];
+  for (let k = 0; k < keys.length; k += 500)
+    filas.push(
+      ...(await todas(
+        db,
+        `SELECT * FROM bot_contacto WHERE cliente || '|' || contacto IN (SELECT value FROM json_each(?))`,
+        J(keys.slice(k, k + 500))
+      ))
+    );
+  const grupos = filas.map((c) => {
+    const ig = c.contacto.startsWith('ig:');
+    return {
+      cliente: c.cliente,
+      ids: [['bot', c.contacto], ['tel', ig ? null : telKey(c.contacto)], ['igu', igu(c.usuario_ig)], ['cw', c.web_id]],
+      nombre: c.nombre,
+      actividad: max(c.ultimo_cliente_at, c.ultimo_humano_at, c.creado),
+    };
+  });
+  // Gravity: las personas de la web con el mismo teléfono o código de Cleo entran en el mismo grupo.
+  const gr = filas.filter((c) => c.cliente === 'gravity');
+  if (gr.length) {
+    const tels = gr.map((c) => telKey(c.contacto)).filter(Boolean);
+    const cws = gr.map((c) => c.web_id).filter(Boolean);
+    const web = await todas(
+      db,
+      `SELECT * FROM personas WHERE (cw IS NOT NULL AND cw IN (SELECT value FROM json_each(?)))
+         OR (telefono IS NOT NULL AND substr(telefono, -10) IN (SELECT value FROM json_each(?)))`,
+      J(cws),
+      J(tels)
+    );
+    grupos.push(...gruposWeb(web));
+  }
+  const ids = await asegurarPersonas(db, grupos);
+  await recalcularPersonas(db, ids);
+}
+
+/** Personas del registro web → CRM de Gravity. */
+export async function vincularWeb(env, webIds) {
   const db = env.DB;
   if (!db) return;
   try {
-    const p = await db.prepare('SELECT * FROM personas WHERE id = ?').bind(webId).first();
-    if (!p) return;
-    const id = await asegurarPersona(
-      db,
-      'gravity',
-      [['web', String(p.id)], ['tel', telKey(p.telefono)], ['email', email(p.email)], ['cw', p.cw], ['igu', igu(p.instagram)]],
-      { nombre: p.nombre, actividad: p.actualizado }
-    );
-    if (id && recalc) await recalcular(db, id);
+    const lista = (Array.isArray(webIds) ? webIds : [webIds]).map(Number).filter(Boolean);
+    if (!lista.length) return;
+    const personas = await todas(db, 'SELECT * FROM personas WHERE id IN (SELECT value FROM json_each(?))', J(lista));
+    const ids = await asegurarPersonas(db, gruposWeb(personas));
+    await recalcularPersonas(db, ids);
   } catch (e) {
     console.log('vincularWeb', e?.message);
   }
 }
 
-/** Una cita o reserva → identidad de la persona (por el contacto del bot o por el teléfono). */
-export async function vincularCita(db, cliente, citaId) {
-  const c = await db.prepare('SELECT * FROM bot_cita WHERE cliente = ? AND id = ?').bind(cliente, citaId).first();
-  if (!c) return;
-  const id = await asegurarPersona(db, cliente, [['cita', c.id], ['bot', c.contacto], ['tel', telKey(c.telefono || c.contacto)]], {
-    nombre: c.nombre,
-    actividad: c.creado,
-  });
-  if (id) await recalcular(db, id);
+/** Personas web que todavía no están en el CRM (la primera vez, todas). De a 300 por llamada. */
+export async function sembrarWeb(env) {
+  const faltan = await todas(
+    env.DB,
+    `SELECT id FROM personas p WHERE NOT EXISTS
+       (SELECT 1 FROM crm_identidad i WHERE i.cliente = 'gravity' AND i.tipo = 'web' AND i.valor = CAST(p.id AS TEXT))
+     ORDER BY id LIMIT 300`
+  );
+  if (faltan.length) await vincularWeb(env, faltan.map((f) => f.id));
+}
+
+/** Citas o reservas → identidad de su persona (por el contacto del bot o por el teléfono). */
+export async function vincularCitas(db, cliente, citaIds) {
+  const citas = await todas(
+    db,
+    'SELECT * FROM bot_cita WHERE cliente = ? AND id IN (SELECT value FROM json_each(?))',
+    cliente,
+    J(citaIds.map(String))
+  );
+  const ids = await asegurarPersonas(
+    db,
+    citas.map((c) => ({
+      cliente,
+      ids: [['cita', c.id], ['bot', c.contacto], ['tel', telKey(c.telefono || c.contacto)]],
+      nombre: c.nombre,
+      actividad: c.creado,
+    }))
+  );
+  await recalcularPersonas(db, ids);
 }
 
 /* --- Estado del lead ---------------------------------------------------------------- */
@@ -192,106 +284,139 @@ export const ESTADOS = {
   cerrado: 'Cerrado',
 };
 
-const configs = new Map();
-async function configDe(db, cliente) {
-  if (!configs.has(cliente)) {
-    const r = await db.prepare('SELECT config FROM clientes WHERE slug = ?').bind(cliente).first('config');
-    configs.set(cliente, JSON.parse(r || '{}'));
-  }
-  return configs.get(cliente);
-}
-
-/** Todo lo que se sabe de una persona, junto (lo usan el estado y la ficha del panel). */
+/** Todo lo que se sabe de una persona (la ficha del panel). */
 export async function datosPersona(db, id) {
   const p = await db.prepare('SELECT * FROM crm_persona WHERE id = ?').bind(id).first();
   if (!p) return null;
-  const { results: ids } = await db.prepare('SELECT tipo, valor FROM crm_identidad WHERE persona_id = ?').bind(id).all();
-  const de = (t) => ids.filter((x) => x.tipo === t).map((x) => x.valor);
-  const lista = (v) => (v.length ? v : ['']);
-  const enLista = (v) => lista(v).map(() => '?').join(',');
-  const bots = de('bot');
-  const { results: bot } = await db
-    .prepare(`SELECT * FROM bot_contacto WHERE cliente = ? AND contacto IN (${enLista(bots)})`)
-    .bind(p.cliente, ...lista(bots))
-    .all();
-  const { results: citas } = await db
-    .prepare(
-      `SELECT * FROM bot_cita WHERE cliente = ? AND (id IN (${enLista(de('cita'))}) OR contacto IN (${enLista(bots)}))
-       ORDER BY inicio`
-    )
-    .bind(p.cliente, ...lista(de('cita')), ...lista(bots))
-    .all();
-  const webIds = de('web').map(Number).filter(Boolean);
-  const { results: web } = webIds.length
-    ? await db.prepare(`SELECT * FROM personas WHERE id IN (${webIds.map(() => '?').join(',')})`).bind(...webIds).all()
-    : { results: [] };
+  const [ids, bot, citas, web] = (
+    await db.batch([
+      db.prepare('SELECT tipo, valor FROM crm_identidad WHERE persona_id = ?').bind(id),
+      db
+        .prepare(
+          `SELECT b.* FROM crm_identidad i JOIN bot_contacto b ON b.cliente = i.cliente AND b.contacto = i.valor
+           WHERE i.persona_id = ? AND i.tipo = 'bot'`
+        )
+        .bind(id),
+      db
+        .prepare(
+          `SELECT DISTINCT c.* FROM crm_identidad i JOIN bot_cita c ON c.cliente = i.cliente
+             AND ((i.tipo = 'cita' AND c.id = i.valor) OR (i.tipo = 'bot' AND c.contacto = i.valor))
+           WHERE i.persona_id = ? ORDER BY c.inicio`
+        )
+        .bind(id),
+      db
+        .prepare(
+          `SELECT p.* FROM crm_identidad i JOIN personas p ON p.id = CAST(i.valor AS INTEGER)
+           WHERE i.persona_id = ? AND i.tipo = 'web'`
+        )
+        .bind(id),
+    ])
+  ).map((r) => r.results);
   return { p, ids, bot, citas, web };
 }
 
-/** Recalcula estado, temperatura, nombre y última actividad. */
-export async function recalcular(db, id) {
-  const d = await datosPersona(db, id);
-  if (!d) return;
-  const { p, bot, citas, web } = d;
-  const cfg = await configDe(db, p.cliente);
-  const listoTags = cfg.listo || [];
-  const etiquetas = bot.flatMap((b) => JSON.parse(b.etiquetas || '[]'));
-  const fase = Math.max(0, ...bot.map((b) => b.fase || 0));
-  const quiz = web.map((w) => JSON.parse(w.datos || '{}')).find((x) => x.temperatura || x.quiz);
+/**
+ * Recalcula estado, temperatura, nombre y última actividad de varias personas
+ * con pocas consultas (todo en un db.batch) y guarda el resultado en otro.
+ */
+export async function recalcularPersonas(db, ids) {
+  ids = [...new Set(ids.filter(Boolean))];
+  for (let k = 0; k < ids.length; k += 400) await recalcularTanda(db, ids.slice(k, k + 400));
+}
 
-  // Eventos web clave de las personas de la web (eligió horario sin agendar).
-  let eligioHorario = false;
-  if (web.length) {
-    const r = await db
-      .prepare(
-        `SELECT MAX(evento = 'calendly_time') AS h, MAX(evento = 'calendly_booked') AS b FROM eventos_web
-         WHERE vid IN (SELECT vid FROM visitantes WHERE persona_id IN (${web.map(() => '?').join(',')}))
-           AND evento IN ('calendly_time', 'calendly_booked')`
-      )
-      .bind(...web.map((w) => w.id))
-      .first();
-    eligioHorario = !!r?.h && !r?.b;
-  }
-
-  const vivas = citas.filter((c) => c.estado !== 'cancelada');
-  const ultima = vivas[vivas.length - 1];
+async function recalcularTanda(db, ids) {
+  const L = J(ids);
+  const [personas, bots, citas, webs, horarios, clientes] = (
+    await db.batch([
+      db.prepare('SELECT * FROM crm_persona WHERE id IN (SELECT value FROM json_each(?))').bind(L),
+      db
+        .prepare(
+          `SELECT i.persona_id AS pid, b.* FROM crm_identidad i JOIN bot_contacto b ON b.cliente = i.cliente AND b.contacto = i.valor
+           WHERE i.tipo = 'bot' AND i.persona_id IN (SELECT value FROM json_each(?))`
+        )
+        .bind(L),
+      db
+        .prepare(
+          `SELECT DISTINCT i.persona_id AS pid, c.* FROM crm_identidad i JOIN bot_cita c ON c.cliente = i.cliente
+             AND ((i.tipo = 'cita' AND c.id = i.valor) OR (i.tipo = 'bot' AND c.contacto = i.valor))
+           WHERE i.persona_id IN (SELECT value FROM json_each(?))`
+        )
+        .bind(L),
+      db
+        .prepare(
+          `SELECT i.persona_id AS pid, p.* FROM crm_identidad i JOIN personas p ON p.id = CAST(i.valor AS INTEGER)
+           WHERE i.tipo = 'web' AND i.persona_id IN (SELECT value FROM json_each(?))`
+        )
+        .bind(L),
+      // Eligió horario en Calendly y no agendó (por persona del CRM).
+      db
+        .prepare(
+          `SELECT i.persona_id AS pid, MAX(e.evento = 'calendly_time') AS h, MAX(e.evento = 'calendly_booked') AS b
+           FROM crm_identidad i JOIN visitantes v ON v.persona_id = CAST(i.valor AS INTEGER)
+           JOIN eventos_web e ON e.vid = v.vid AND e.evento IN ('calendly_time', 'calendly_booked')
+           WHERE i.tipo = 'web' AND i.persona_id IN (SELECT value FROM json_each(?)) GROUP BY i.persona_id`
+        )
+        .bind(L),
+      db.prepare('SELECT slug, config FROM clientes'),
+    ])
+  ).map((r) => r.results);
+  const cfgs = new Map(clientes.map((c) => [c.slug, JSON.parse(c.config || '{}')]));
+  const de = (lista, pid) => lista.filter((x) => x.pid === pid);
   const t = ahora();
-  let estado;
-  if (ultima?.no_show) estado = 'no_vino';
-  else if (ultima) estado = ultima.inicio && ultima.inicio < t ? 'cita_realizada' : 'agendado';
-  else if (citas.length) estado = 'cancelo';
-  else if (bot.some((b) => b.agendada_at)) estado = 'agendado';
-  else if (bot.some((b) => b.modo === 'cerrado' || b.modo === 'silencio') || etiquetas.includes('no_paciente')) estado = 'cerrado';
-  else if (etiquetas.some((e) => listoTags.includes(e)) || eligioHorario || fase >= 4) estado = 'listo';
-  else if (fase >= (cfg.calificado ?? 2) || quiz) estado = 'calificado';
-  else if (bot.length) estado = 'conversando';
-  else estado = 'nuevo';
+  const stmts = [];
+  for (const p of personas) {
+    const cfg = cfgs.get(p.cliente) || {};
+    const bot = de(bots, p.id);
+    const cs = de(citas, p.id).sort((a, b) => String(a.inicio || '').localeCompare(String(b.inicio || '')));
+    const web = de(webs, p.id);
+    const h = horarios.find((x) => x.pid === p.id);
+    const eligioHorario = !!h?.h && !h?.b;
+    const listoTags = cfg.listo || [];
+    const etiquetas = bot.flatMap((b) => JSON.parse(b.etiquetas || '[]'));
+    const fase = Math.max(0, ...bot.map((b) => b.fase || 0));
+    const quiz = web.map((w) => JSON.parse(w.datos || '{}')).find((x) => x.temperatura || x.quiz);
 
-  const actividad = max(
-    p.ultima_actividad,
-    ...bot.flatMap((b) => [b.ultimo_cliente_at, b.ultimo_humano_at, b.creado]),
-    ...citas.map((c) => c.creado),
-    ...web.map((w) => w.actualizado)
-  );
-  const reciente = actividad && Date.now() - new Date(actividad.replace(' ', 'T') + 'Z').getTime() < 7 * 864e5;
-  const temperatura = ['agendado', 'cita_realizada', 'cerrado', 'cliente', 'no_vino', 'cancelo'].includes(estado)
-    ? null
-    : estado === 'listo' || quiz?.temperatura === 'caliente'
-      ? 'caliente'
-      : (estado === 'calificado' || estado === 'conversando') && reciente
-        ? 'tibio'
-        : 'frio';
-  const nombre = p.nombre || bot.find((b) => b.nombre)?.nombre || web.find((w) => w.nombre)?.nombre || citas.find((c) => c.nombre)?.nombre || null;
+    const vivas = cs.filter((c) => c.estado !== 'cancelada');
+    const ultima = vivas[vivas.length - 1];
+    let estado;
+    if (ultima?.no_show) estado = 'no_vino';
+    else if (ultima) estado = ultima.inicio && ultima.inicio < t ? 'cita_realizada' : 'agendado';
+    else if (cs.length) estado = 'cancelo';
+    else if (bot.some((b) => b.agendada_at)) estado = 'agendado';
+    else if (bot.some((b) => b.modo === 'cerrado' || b.modo === 'silencio') || etiquetas.includes('no_paciente')) estado = 'cerrado';
+    else if (etiquetas.some((e) => listoTags.includes(e)) || eligioHorario || fase >= 4) estado = 'listo';
+    else if (fase >= (cfg.calificado ?? 2) || quiz) estado = 'calificado';
+    else if (bot.length) estado = 'conversando';
+    else estado = 'nuevo';
 
-  await db
-    .prepare('UPDATE crm_persona SET estado = ?, temperatura = ?, nombre = ?, ultima_actividad = ? WHERE id = ?')
-    .bind(estado, temperatura, nombre, actividad, id)
-    .run();
+    const actividad = max(
+      p.ultima_actividad,
+      ...bot.flatMap((b) => [b.ultimo_cliente_at, b.ultimo_humano_at, b.creado]),
+      ...cs.map((c) => c.creado),
+      ...web.map((w) => w.actualizado)
+    );
+    const reciente = actividad && Date.now() - new Date(actividad.replace(' ', 'T') + 'Z').getTime() < 7 * 864e5;
+    const temperatura = ['agendado', 'cita_realizada', 'cerrado', 'cliente', 'no_vino', 'cancelo'].includes(estado)
+      ? null
+      : estado === 'listo' || quiz?.temperatura === 'caliente'
+        ? 'caliente'
+        : (estado === 'calificado' || estado === 'conversando') && reciente
+          ? 'tibio'
+          : 'frio';
+    const nombre =
+      p.nombre || bot.find((b) => b.nombre)?.nombre || web.find((w) => w.nombre)?.nombre || cs.find((c) => c.nombre)?.nombre || null;
+    stmts.push(
+      db
+        .prepare('UPDATE crm_persona SET estado = ?, temperatura = ?, nombre = ?, ultima_actividad = ? WHERE id = ?')
+        .bind(estado, temperatura, nombre, actividad, p.id)
+    );
+  }
+  await enTandas(db, stmts);
 }
 
 /* --- Instagram ↔ WhatsApp por nombre ------------------------------------------------- */
 
-/** "Laurita.Gonzalez.oc" → ["laurita", "gonzalez", "oc"] */
+/** "Laurita.Gonzalez.oc" → ["laurita", "gonzalez"] */
 const tokens = (s) =>
   String(s || '')
     .normalize('NFD')
@@ -339,7 +464,6 @@ const MAX_IA = 8;
 
 /** Le pregunta a Claude si dos perfiles son la misma persona. */
 async function preguntarIA(env, a, b) {
-  if (!env.ANTHROPIC_API_KEY) return null;
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
   const response = await client.messages.create({
     model: 'claude-haiku-5-5',
@@ -395,67 +519,71 @@ const resumen = (c) => ({
 /**
  * Busca, para cada persona que solo tiene Instagram, alguien que solo tenga
  * WhatsApp con un nombre parecido. La IA decide: si está segura se unen, si
- * duda queda como sugerencia para confirmar en el panel.
+ * duda queda como sugerencia para confirmar en el panel. Sin clave de la IA,
+ * todo queda como sugerencia. Hasta MAX_IA consultas a la IA por llamada; lo
+ * que falta se revisa en la próxima.
  */
 export async function unificarPendientes(env) {
   const db = env.DB;
-  const { results: igs } = await db
-    .prepare(
-      `SELECT p.id, p.cliente, b.* FROM crm_persona p
-       JOIN crm_identidad i ON i.persona_id = p.id AND i.tipo = 'bot' AND i.valor LIKE 'ig:%'
-       JOIN bot_contacto b ON b.cliente = p.cliente AND b.contacto = i.valor
-       WHERE p.unida_a IS NULL AND p.ultima_actividad > datetime('now', '-60 days')
-         AND NOT EXISTS (SELECT 1 FROM crm_identidad t WHERE t.persona_id = p.id AND t.tipo = 'tel')
-       ORDER BY p.ultima_actividad DESC LIMIT 200`
-    )
-    .all();
-  if (!igs.length) return;
-  const clientes = [...new Set(igs.map((x) => x.cliente))];
-  let consultas = 0;
-  for (const cliente of clientes) {
-    const { results: was } = await db
-      .prepare(
+  const conIA = !!env.ANTHROPIC_API_KEY;
+  const [igs, was, vistas] = (
+    await db.batch([
+      db.prepare(
+        `SELECT p.id, b.* FROM crm_persona p
+         JOIN crm_identidad i ON i.persona_id = p.id AND i.tipo = 'bot' AND i.valor LIKE 'ig:%'
+         JOIN bot_contacto b ON b.cliente = p.cliente AND b.contacto = i.valor
+         WHERE p.unida_a IS NULL AND p.ultima_actividad > datetime('now', '-60 days')
+           AND NOT EXISTS (SELECT 1 FROM crm_identidad t WHERE t.persona_id = p.id AND t.tipo = 'tel')
+         ORDER BY p.ultima_actividad DESC LIMIT 200`
+      ),
+      db.prepare(
         `SELECT p.id AS pid, b.* FROM crm_persona p
          JOIN crm_identidad i ON i.persona_id = p.id AND i.tipo = 'bot' AND i.valor NOT LIKE 'ig:%'
          JOIN bot_contacto b ON b.cliente = p.cliente AND b.contacto = i.valor
-         WHERE p.cliente = ? AND p.unida_a IS NULL AND p.ultima_actividad > datetime('now', '-90 days')
+         WHERE p.unida_a IS NULL AND p.ultima_actividad > datetime('now', '-90 days')
            AND NOT EXISTS (SELECT 1 FROM crm_identidad t WHERE t.persona_id = p.id AND t.tipo = 'bot' AND t.valor LIKE 'ig:%')`
-      )
-      .bind(cliente)
-      .all();
-    const { results: vistas } = await db
-      .prepare('SELECT a, b FROM crm_sugerencia WHERE cliente = ?')
-      .bind(cliente)
-      .all();
-    const ya = new Set(vistas.map((v) => v.a + '-' + v.b));
-
-    for (const ig of igs.filter((x) => x.cliente === cliente)) {
-      const candidatos = was
-        .map((w) => ({ w, s: parecido([ig.nombre, ig.usuario_ig], [w.nombre]) }))
-        .filter((x) => x.s >= 0.5 && !ya.has(x.w.pid + '-' + ig.id))
-        .sort((x, y) => y.s - x.s)
-        .slice(0, 2);
-      for (const { w, s } of candidatos) {
-        let r = null;
-        if (consultas < MAX_IA) {
-          consultas++;
-          r = await preguntarIA(env, resumen(ig), resumen(w)).catch((e) => {
-            console.log('IA unificar', e?.message);
-            return null;
-          });
-        }
-        const estado = r && r.misma && r.confianza === 'alta' && s >= 0.5 ? 'unida' : r && !r.misma ? 'rechazada' : 'pendiente';
-        await db
+      ),
+      db.prepare('SELECT a, b FROM crm_sugerencia'),
+    ])
+  ).map((r) => r.results);
+  if (!igs.length) return;
+  const ya = new Set(vistas.map((v) => v.a + '-' + v.b));
+  let consultas = 0;
+  const nuevas = [];
+  const uniones = [];
+  for (const ig of igs) {
+    const candidatos = was
+      .filter((w) => w.cliente === ig.cliente)
+      .map((w) => ({ w, s: parecido([ig.nombre, ig.usuario_ig], [w.nombre]) }))
+      .filter((x) => x.s >= 0.5 && !ya.has(x.w.pid + '-' + ig.id))
+      .sort((x, y) => y.s - x.s)
+      .slice(0, 2);
+    for (const { w, s } of candidatos) {
+      let r = null;
+      if (conIA) {
+        if (consultas >= MAX_IA) break;
+        consultas++;
+        r = await preguntarIA(env, resumen(ig), resumen(w)).catch((e) => {
+          console.log('IA unificar', e?.message);
+          return null;
+        });
+        if (!r) continue; // se reintenta en la próxima llamada
+      }
+      const unida = r && r.misma && r.confianza === 'alta';
+      nuevas.push(
+        db
           .prepare('INSERT OR IGNORE INTO crm_sugerencia (cliente, a, b, puntaje, razon, estado) VALUES (?, ?, ?, ?, ?, ?)')
-          .bind(cliente, w.pid, ig.id, s, r?.razon || (r ? null : 'Nombres parecidos (sin revisión de la IA).'), estado === 'unida' ? 'pendiente' : estado)
-          .run();
-        ya.add(w.pid + '-' + ig.id);
-        // La persona de WhatsApp queda como principal; la de Instagram se une a ella.
-        if (estado === 'unida') {
-          await unir(db, w.pid, ig.id);
-          break;
-        }
+          .bind(ig.cliente, w.pid, ig.id, s, r?.razon || 'Nombres parecidos (sin revisión de la IA).', r && !r.misma ? 'rechazada' : 'pendiente')
+      );
+      ya.add(w.pid + '-' + ig.id);
+      // La persona de WhatsApp queda como principal; la de Instagram se une a ella.
+      if (unida) {
+        uniones.push([w.pid, ig.id]);
+        break;
       }
     }
   }
+  await enTandas(db, nuevas);
+  for (const [a, b] of uniones) await unir(db, a, b, { recalc: false });
+  await recalcularPersonas(db, uniones.map(([a]) => a));
 }

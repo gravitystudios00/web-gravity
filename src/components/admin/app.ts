@@ -347,11 +347,12 @@ async function vistaInstagram() {
 }
 
 function tablaPublicaciones(ps: any[]) {
-  return `<div class="tabla"><table><thead><tr>
+  const MAS = 40;
+  return `<div class="tabla" data-tabla-pubs><table><thead><tr>
     <th>Fecha</th><th>Publicación</th><th class="n">Vistas</th><th class="n">A 7 días</th><th class="n">Alcance</th>
     <th class="n">Guardados</th><th class="n">Compartidos</th><th class="n">Comentarios</th><th class="n">Retención</th></tr></thead><tbody>${ps
     .map(
-      (p) => `<tr>
+      (p, i) => `<tr${i >= MAS ? ' class="extra"' : ''}>
       <td>${fecha(p.fecha, { day: 'numeric', month: 'short' })}</td>
       <td class="texto"><a href="${esc(p.link)}" target="_blank" rel="noopener">${esc((p.texto || '').slice(0, 70) || p.tipo)}</a>
         ${p.trial_titulo ? `<span class="tag">Trial</span>` : ''}${p.tipo === 'FEED' ? '<span class="tag">Carrusel/foto</span>' : ''}
@@ -360,7 +361,7 @@ function tablaPublicaciones(ps: any[]) {
       <td class="n">${num(p.guardados)}</td><td class="n">${num(p.compartidos)}</td><td class="n">${num(p.comentarios)}</td>
       <td class="n">${p.ret_ms ? `${num(p.ret_ms / 1000, 1)} s` : '—'}</td></tr>`
     )
-    .join('')}</tbody></table></div>`;
+    .join('')}</tbody></table></div>${ps.length > MAS ? `<button type="button" class="ver-todas" data-ver-todas>Ver las ${num(ps.length)} publicaciones</button>` : ''}`;
 }
 
 function tablaOtras(ps: any[], ig: any[]) {
@@ -655,6 +656,11 @@ root.addEventListener('click', async (e) => {
     return render();
   }
   if (b.matches('[data-sugerencias]')) return abrirSugerencias();
+  if (b.matches('[data-ver-todas]')) {
+    vista.querySelector('[data-tabla-pubs]')?.classList.add('tabla--todas');
+    b.remove();
+    return;
+  }
   if (b.matches('[data-salir]')) {
     try {
       localStorage.removeItem(KEY);

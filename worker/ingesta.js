@@ -11,7 +11,7 @@
  */
 import { empty, json } from './util.js';
 import { mismaClave } from './recurso/admin.js';
-import { vincularBot, vincularCita, unificarPendientes } from './crm.js';
+import { vincularBot, vincularCitas, unificarPendientes, sembrarWeb } from './crm.js';
 
 const MAX_BODY = 1_500_000;
 const MAX_FILAS = 2000;
@@ -47,9 +47,9 @@ export function claveCreativo(nombre) {
     .trim();
 }
 
-/** Ejecuta sentencias en tandas de 50 (límite cómodo de D1.batch). */
+/** Ejecuta sentencias en tandas de 200: cada db.batch cuenta como una sola consulta para el límite de D1 por pedido. */
 async function enTandas(db, stmts) {
-  for (let k = 0; k < stmts.length; k += 50) await db.batch(stmts.slice(k, k + 50));
+  for (let k = 0; k < stmts.length; k += 200) await db.batch(stmts.slice(k, k + 200));
 }
 
 async function marcar(db, clave, filas, cursor) {
@@ -100,6 +100,7 @@ export async function ingesta(request, env, ctx, url) {
 
   // CRM: crear o actualizar a las personas que tocó esta tanda.
   if (tocados?.length) {
+    await sembrarWeb(env);
     await vincularBot(env, tocados);
     ctx.waitUntil(unificarPendientes(env).catch((e) => console.log('unificar', e?.message)));
   }
@@ -243,7 +244,7 @@ const BOT = {
         );
     }
     await enTandas(db, stmts);
-    await Promise.all(ok.map((r) => vincularCita(db, cliente(r.cliente), String(r.id))));
+    for (const cli of new Set(ok.map((r) => cliente(r.cliente)))) await vincularCitas(db, cli, ok.filter((r) => cliente(r.cliente) === cli).map((r) => String(r.id)));
     return ok.filter((r) => r.contacto).map((r) => ({ cliente: cliente(r.cliente), contacto: String(r.contacto) }));
   },
 
@@ -270,7 +271,7 @@ const BOT = {
         );
     }
     await enTandas(db, stmts);
-    await Promise.all(ok.map((r) => vincularCita(db, 'gravity', s(r.id, 200))));
+    await vincularCitas(db, 'gravity', ok.map((r) => s(r.id, 200)));
     return ok.filter((r) => r.contacto).map((r) => ({ cliente: 'gravity', contacto: String(r.contacto) }));
   },
 
