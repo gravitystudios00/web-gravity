@@ -41,7 +41,7 @@ Web propia (/api/t, quiz, recurso, Calendly) ───────────�
 |---|---|---|
 | `ADMIN_KEY` | Worker | Entrar al panel |
 | `INGESTA_KEY` | Worker, credencial "Panel Ingesta" de n8n (header `X-Ingesta-Key`), secret de GitHub del repo de publicación | Que solo el servidor y el workflow puedan cargar datos |
-| `ANTHROPIC_API_KEY` | Worker | La IA que decide si un perfil de Instagram y uno de WhatsApp son la misma persona |
+| `OPENAI_API_KEY` | Worker | El recurso y la IA que decide si un perfil de Instagram y uno de WhatsApp son la misma persona (modelo `OPENAI_MODEL`) |
 | `META_ADS_TOKEN` | Secret de GitHub del repo de publicación | Leer Meta Ads (token de usuario del sistema con `ads_read` sobre las cuentas de Gravity `440300779171266` y Guille `826764786529971`) |
 
 ## CRM: una persona, todos sus canales
@@ -62,7 +62,7 @@ Cada persona tiene **identidades** (`crm_identidad`):
 
 **Instagram ↔ WhatsApp sin dato en común:**
 1. Por nombre parecido se arman candidatos (por ejemplo, "laurita.gonzalez.oc" y "Laura González").
-2. La IA (Claude Haiku) recibe solo nombres, usuario, fechas y fase.
+2. La IA (OpenAI, el mismo modelo del recurso) recibe solo nombres, usuario, fechas y fase.
 3. Si está segura, une. Si duda, el caso queda en **"Posibles duplicados"** del CRM, para unir o descartar con un toque.
 
 Toda unión se puede deshacer desde la ficha, con el botón "Separar".

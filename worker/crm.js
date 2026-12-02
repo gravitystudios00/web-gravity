@@ -18,7 +18,6 @@
  * Todo se hace en bloque (pocas consultas y db.batch, que cuenta como una):
  * D1 permite 50 consultas por pedido en el plan gratis y 1000 en el pago.
  */
-import Anthropic from '@anthropic-ai/sdk';
 
 /* --- Normalización -------------------------------------------------------------- */
 
@@ -462,39 +461,56 @@ export function parecido(nombresA, nombresB) {
 
 const MAX_IA = 8;
 
-/** Le pregunta a Claude si dos perfiles son la misma persona. */
+/**
+ * Le pregunta a OpenAI (API de Responses, la misma clave OPENAI_API_KEY y el
+ * modelo OPENAI_MODEL que usa el recurso) si dos perfiles son la misma persona.
+ * La respuesta sale como JSON con un esquema fijo.
+ */
 async function preguntarIA(env, a, b) {
-  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
-  const response = await client.messages.create({
-    model: 'claude-haiku-5-5',
-    max_tokens: 1024,
-    output_config: {
-      effort: 'low',
-      format: {
-        type: 'json_schema',
-        schema: {
-          type: 'object',
-          properties: {
-            misma: { type: 'boolean' },
-            confianza: { type: 'string', enum: ['alta', 'media', 'baja'] },
-            razon: { type: 'string' },
+  const res = await fetch(env.OPENAI_URL || 'https://api.openai.com/v1/responses', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: env.OPENAI_MODEL || 'gpt-6.1-terra',
+      store: false,
+      reasoning: { effort: 'low' },
+      max_output_tokens: 1000,
+      instructions:
+        'Sos el CRM de una agencia de marketing para profesionales de la salud. Te paso dos contactos del mismo cliente: ' +
+        'uno escribió por Instagram y otro por WhatsApp. Decidí si es la misma persona. Mirá el nombre, el usuario de ' +
+        'Instagram (suele tener apodos, diminutivos, números o el apellido pegado), las fechas (la misma persona suele ' +
+        'pasar de Instagram a WhatsApp en pocos días) y lo que respondió. Confianza "alta" solo si el nombre y el apellido ' +
+        'coinciden de forma clara o hay un dato que lo confirma; un nombre de pila común solo no alcanza. Respondé en español, ' +
+        'la razón en una oración.',
+      input: JSON.stringify({ instagram: a, whatsapp: b }),
+      text: {
+        format: {
+          type: 'json_schema',
+          name: 'misma_persona',
+          strict: true,
+          schema: {
+            type: 'object',
+            properties: {
+              misma: { type: 'boolean' },
+              confianza: { type: 'string', enum: ['alta', 'media', 'baja'] },
+              razon: { type: 'string' },
+            },
+            required: ['misma', 'confianza', 'razon'],
+            additionalProperties: false,
           },
-          required: ['misma', 'confianza', 'razon'],
-          additionalProperties: false,
         },
       },
-    },
-    system:
-      'Sos el CRM de una agencia de marketing para profesionales de la salud. Te paso dos contactos del mismo cliente: ' +
-      'uno escribió por Instagram y otro por WhatsApp. Decidí si es la misma persona. Mirá el nombre, el usuario de ' +
-      'Instagram (suele tener apodos, diminutivos, números o el apellido pegado), las fechas (la misma persona suele ' +
-      'pasar de Instagram a WhatsApp en pocos días) y lo que respondió. Confianza "alta" solo si el nombre y el apellido ' +
-      'coinciden de forma clara o hay un dato que lo confirma; un nombre de pila común solo no alcanza. Respondé en español, ' +
-      'la razón en una oración.',
-    messages: [{ role: 'user', content: JSON.stringify({ instagram: a, whatsapp: b }) }],
+    }),
   });
-  if (response.stop_reason === 'refusal') return null;
-  const texto = response.content.find((x) => x.type === 'text')?.text;
+  if (!res.ok) {
+    console.log(`OpenAI unificar ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    return null;
+  }
+  const data = await res.json();
+  const texto = (data.output || [])
+    .filter((o) => o.type === 'message')
+    .flatMap((o) => o.content || [])
+    .find((c) => c.type === 'output_text')?.text;
   try {
     return JSON.parse(texto || '');
   } catch {
@@ -525,7 +541,7 @@ const resumen = (c) => ({
  */
 export async function unificarPendientes(env) {
   const db = env.DB;
-  const conIA = !!env.ANTHROPIC_API_KEY;
+  const conIA = !!env.OPENAI_API_KEY;
   const [igs, was, vistas] = (
     await db.batch([
       db.prepare(
