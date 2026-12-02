@@ -13,6 +13,8 @@
 #   4. META_ADS_TOKEN     opcional: si ya lo tenés, lo pegás                   -> GitHub
 
 param([string[]]$Pasos = @('admin', 'ingesta', 'ia', 'meta'))
+# Con powershell -File la lista llega como un solo texto ("ingesta,ia,meta"): se separa acá.
+$Pasos = @($Pasos | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $ErrorActionPreference = 'Stop'
 $repoWeb = Split-Path -Parent $PSScriptRoot
 $repoPub = 'C:\Claude\Publicacion Automatica IG'
