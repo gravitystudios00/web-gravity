@@ -35,48 +35,19 @@ const avatars = [guillermo, carolina].filter((c) => c.photo);
       {quiz.headline.map((p) => (p.accent ? <span class="accent">{p.text}</span> : p.text))}
     </h1>
 
-    {/* Mockup del plan: tres tarjetas en HTML, sin imágenes. Es decorativo. */}
+    {/* Capturas reales del recurso (/recurso), con el ejemplo de una médica
+        estética inventada: no muestran a ningún cliente ni paciente. Se sacan
+        del panel del recurso; ver public/plan/LEEME.md. */}
     <div class="qmock" aria-hidden="true">
-      <div class="qmock__card qmock__card--left">
-        <p class="qmock__crumb">Gravity / Contenido</p>
-        <p class="qmock__title">Guiones para tu clon</p>
-        <ul class="qmock__list">
-          <li><span class="qmock__dot qmock__dot--ok"></span>"¿Cuánto sale?" sin perder al paciente</li>
-          <li><span class="qmock__dot qmock__dot--ok"></span>Antes y después que vende</li>
-          <li><span class="qmock__dot"></span>3 mitos de tu tratamiento estrella</li>
-          <li><span class="qmock__dot"></span>Anuncio: valoración sin cargo</li>
-        </ul>
-      </div>
-
-      <div class="qmock__card qmock__card--right">
-        <p class="qmock__crumb">Gravity / Cleo · WhatsApp</p>
-        <p class="qmock__title">Asistente 24/7</p>
-        <div class="qmock__chat">
-          <p class="qmock__msg qmock__msg--in">Hola! ¿Cuánto sale el tratamiento?</p>
-          <p class="qmock__msg qmock__msg--out">Te cuento 😊 ¿Es para vos? ¿Qué te gustaría mejorar?</p>
-          <p class="qmock__msg qmock__msg--ok">✓ Valoración agendada · jueves 10:30</p>
-        </div>
-      </div>
-
-      <div class="qmock__card qmock__card--center">
-        <p class="qmock__crumb">Gravity / Plan de Captación</p>
-        <p class="qmock__title qmock__title--lg">Tu Plan de Captación</p>
-        <div class="qmock__progress">
-          <span class="qmock__ring"><b>02</b><small>de 04</small></span>
-          <div class="qmock__stats">
-            <p><span class="qmock__dot qmock__dot--ok"></span>Etapas listas: <b>1</b></p>
-            <p><span class="qmock__dot qmock__dot--now"></span>Etapa actual: <b>Contenido</b></p>
-            <p><span class="qmock__dot"></span>Meta: <b>40 consultas en 90 días</b></p>
-          </div>
-        </div>
-        <p class="qmock__label">Etapas de tu clínica</p>
-        <ul class="qmock__stages">
-          <li class="is-done">Oferta clara<span>Listo</span></li>
-          <li class="is-now">Contenido con tu clon de IA<span>En curso</span></li>
-          <li>Cleo responde y filtra<span>Pendiente</span></li>
-          <li>Agenda llena y recordatorios<span>Pendiente</span></li>
-        </ul>
-      </div>
+      <figure class="qmock__card qmock__card--left">
+        <img src="/plan/recurso-avatar.webp" alt="" width="560" height="490" decoding="async" />
+      </figure>
+      <figure class="qmock__card qmock__card--right">
+        <img src="/plan/recurso-guion.webp" alt="" width="560" height="465" decoding="async" />
+      </figure>
+      <figure class="qmock__card qmock__card--center">
+        <img src="/plan/recurso-oferta.webp" alt="" width="560" height="490" fetchpriority="high" />
+      </figure>
     </div>
 
     <div class="qcard" data-quiz data-phone={waPhone}>
@@ -278,213 +249,38 @@ const avatars = [guillermo, carolina].filter((c) => c.photo);
 
   .qmock__card {
     position: absolute;
-    top: 1.5em;
+    top: 3em;
     left: 50%;
     width: 18em;
-    padding: 1.1em 1.2em;
+    margin: 0;
     border: 1px solid var(--g-border-strong);
     border-radius: 1em;
-    background: linear-gradient(180deg, var(--g-neutral-800), var(--g-neutral-900));
+    overflow: hidden;
+    background: var(--g-neutral-900);
     box-shadow: var(--g-shadow-xl);
-    color: var(--g-text-muted);
-    font-size: 1em;
-    line-height: 1.35;
   }
 
-  /* Las laterales quedan medio tapadas por la del centro: el texto arranca
-     del lado de afuera para que se lea. */
+  .qmock__card img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
   .qmock__card--left {
-    transform: translateX(calc(-50% - 15.5em)) rotate(-8deg);
-    top: 3.5em;
-    padding-right: 4.8em;
+    transform: translateX(calc(-50% - 16.5em)) rotate(-8deg);
   }
 
   .qmock__card--right {
-    transform: translateX(calc(-50% + 15.5em)) rotate(8deg);
-    top: 3.5em;
-    padding-left: 4.8em;
-  }
-
-  .qmock ul,
-  .qbullets {
-    margin: 0;
-    padding: 0;
-    list-style: none;
+    transform: translateX(calc(-50% + 16.5em)) rotate(8deg);
   }
 
   .qmock__card--center {
-    width: 21em;
+    width: 23em;
     top: 0;
     transform: translateX(-50%);
     z-index: 1;
     border-color: var(--g-accent-border);
-  }
-
-  .qmock__crumb {
-    font-size: 0.75em;
-    color: var(--g-text-subtle);
-  }
-
-  .qmock__title {
-    margin-top: 0.3em;
-    font-family: var(--g-font-display);
-    font-weight: var(--g-weight-semibold);
-    font-size: 1.15em;
-    color: var(--g-text-strong);
-  }
-
-  .qmock__title--lg {
-    font-size: 1.35em;
-  }
-
-  .qmock__list {
-    margin-top: 0.8em;
-    display: grid;
-    gap: 0.55em;
-    font-size: 0.85em;
-  }
-
-  .qmock__list li,
-  .qmock__stats p {
-    display: flex;
-    align-items: center;
-    gap: 0.5em;
-  }
-
-  .qmock__dot {
-    flex: none;
-    width: 0.6em;
-    height: 0.6em;
-    border-radius: 50%;
-    border: 1px solid var(--g-border-strong);
-  }
-
-  .qmock__dot--ok {
-    background: var(--g-success);
-    border-color: var(--g-success);
-  }
-
-  .qmock__dot--now {
-    background: var(--g-accent);
-    border-color: var(--g-accent);
-  }
-
-  .qmock__chat {
-    margin-top: 0.8em;
-    display: grid;
-    gap: 0.45em;
-    font-size: 0.8em;
-  }
-
-  .qmock__msg {
-    max-width: 85%;
-    padding: 0.45em 0.7em;
-    border-radius: 0.8em;
-    background: var(--g-neutral-700);
-    color: var(--g-text);
-  }
-
-  .qmock__msg--out {
-    justify-self: end;
-    background: rgba(63, 163, 107, 0.28);
-  }
-
-  .qmock__msg--ok {
-    justify-self: center;
-    max-width: none;
-    background: var(--g-success-bg);
-    border: 1px solid var(--g-success-border);
-    color: var(--g-success);
-  }
-
-  .qmock__progress {
-    display: flex;
-    align-items: center;
-    gap: 1em;
-    margin-top: 0.9em;
-    padding: 0.8em;
-    border-radius: 0.8em;
-    background: rgba(0, 0, 0, 0.3);
-  }
-
-  .qmock__ring {
-    flex: none;
-    display: grid;
-    place-content: center;
-    width: 4.2em;
-    height: 4.2em;
-    border-radius: 50%;
-    background:
-      radial-gradient(closest-side, var(--g-neutral-900) 76%, transparent 78%),
-      conic-gradient(var(--g-accent) 0 50%, var(--g-neutral-700) 0);
-    text-align: center;
-    line-height: 1;
-  }
-
-  .qmock__ring b {
-    font-size: 1.3em;
-    color: var(--g-text-strong);
-  }
-
-  .qmock__ring small {
-    font-size: 0.6em;
-  }
-
-  .qmock__stats {
-    display: grid;
-    gap: 0.35em;
-    font-size: 0.78em;
-  }
-
-  .qmock__stats b {
-    color: var(--g-text-strong);
-    font-weight: var(--g-weight-semibold);
-  }
-
-  .qmock__label {
-    margin-top: 0.9em;
-    font-size: 0.7em;
-    letter-spacing: var(--g-tracking-wider);
-    text-transform: uppercase;
-    color: var(--g-text-subtle);
-  }
-
-  .qmock__stages {
-    margin-top: 0.4em;
-    display: grid;
-    gap: 0.35em;
-    font-size: 0.8em;
-  }
-
-  .qmock__stages li {
-    display: flex;
-    justify-content: space-between;
-    gap: 0.5em;
-    padding: 0.4em 0.6em;
-    border-radius: 0.5em;
-  }
-
-  .qmock__stages span {
-    flex: none;
-    font-size: 0.85em;
-    padding: 0 0.5em;
-    border-radius: 0.4em;
-    background: var(--g-neutral-700);
-  }
-
-  .qmock__stages .is-done span {
-    background: var(--g-success-bg);
-    color: var(--g-success);
-  }
-
-  .qmock__stages .is-now {
-    background: var(--g-accent-subtle);
-    color: var(--g-text-strong);
-  }
-
-  .qmock__stages .is-now span {
-    background: var(--g-accent);
-    color: var(--g-on-accent);
+    box-shadow: var(--g-shadow-xl), 0 0 0 1px var(--g-accent-border), 0 0 60px rgba(234, 190, 63, 0.18);
   }
 
   /* --- Tarjeta del quiz -------------------------------------------------- */
@@ -881,7 +677,9 @@ const avatars = [guillermo, carolina].filter((c) => c.photo);
   .qbullets {
     display: grid;
     gap: var(--g-space-2);
-    margin-top: var(--g-space-6);
+    margin: var(--g-space-6) 0 0;
+    padding: 0;
+    list-style: none;
     text-align: left;
     font-size: var(--g-text-md);
   }
