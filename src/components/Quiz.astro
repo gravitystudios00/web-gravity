@@ -35,19 +35,75 @@ const avatars = [guillermo, carolina].filter((c) => c.photo);
       {quiz.headline.map((p) => (p.accent ? <span class="accent">{p.text}</span> : p.text))}
     </h1>
 
-    {/* Capturas reales del recurso (/recurso), con el ejemplo de una médica
-        estética inventada: no muestran a ningún cliente ni paciente. Se sacan
-        del panel del recurso; ver public/plan/LEEME.md. */}
+    {/* Ilustración de lo que arma el recurso (/recurso), con un ejemplo
+        inventado de medicina estética. Cada tarjeta es un paso real del
+        recurso: elegir los servicios y el estrella, la oferta (para quién y
+        qué resultado) y los guiones con su estructura. No inventa números. */}
     <div class="qmock" aria-hidden="true">
-      <figure class="qmock__card qmock__card--left">
-        <img src="/plan/recurso-avatar.webp" alt="" width="560" height="490" decoding="async" />
-      </figure>
-      <figure class="qmock__card qmock__card--right">
-        <img src="/plan/recurso-guion.webp" alt="" width="560" height="465" decoding="async" />
-      </figure>
-      <figure class="qmock__card qmock__card--center">
-        <img src="/plan/recurso-oferta.webp" alt="" width="560" height="490" fetchpriority="high" />
-      </figure>
+      <div class="qmock__card qmock__card--left">
+        <p class="qm-label">Tus servicios</p>
+        <ul class="qm-servs">
+          <li class="is-star">
+            <svg viewBox="0 0 24 24"><path d="M12 2.5l2.9 6 6.6.8-4.9 4.5 1.3 6.5L12 17l-5.9 3.3 1.3-6.5L2.5 9.3l6.6-.8z" /></svg>
+            <span class="qm-sname"><small>Servicio estrella</small>Rinomodelación</span>
+          </li>
+          <li>
+            <svg viewBox="0 0 24 24"><path d="M12 2.5l2.9 6 6.6.8-4.9 4.5 1.3 6.5L12 17l-5.9 3.3 1.3-6.5L2.5 9.3l6.6-.8z" /></svg>
+            Toxina botulínica
+          </li>
+          <li>
+            <svg viewBox="0 0 24 24"><path d="M12 2.5l2.9 6 6.6.8-4.9 4.5 1.3 6.5L12 17l-5.9 3.3 1.3-6.5L2.5 9.3l6.6-.8z" /></svg>
+            Bioestimuladores
+          </li>
+          <li>
+            <svg viewBox="0 0 24 24"><path d="M12 2.5l2.9 6 6.6.8-4.9 4.5 1.3 6.5L12 17l-5.9 3.3 1.3-6.5L2.5 9.3l6.6-.8z" /></svg>
+            Labios
+          </li>
+          <li class="is-add">+ Agregar servicio</li>
+        </ul>
+      </div>
+
+      <div class="qmock__card qmock__card--right">
+        <p class="qm-label">Tu guion, listo para grabar</p>
+        <div class="qm-reel">
+          <span class="qm-play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg></span>
+          <p class="qm-caption">¿Se nota que te hiciste la nariz?</p>
+        </div>
+        <ol class="qm-parts">
+          <li>Gancho</li>
+          <li>Problema</li>
+          <li>Solución</li>
+          <li>Llamado</li>
+        </ol>
+      </div>
+
+      <div class="qmock__card qmock__card--center">
+        <ol class="qm-steps">
+          <li class="is-on">Oferta</li>
+          <li>Paciente</li>
+          <li>Guiones</li>
+        </ol>
+        <span class="qm-star">
+          <svg viewBox="0 0 24 24"><path d="M12 2.5l2.9 6 6.6.8-4.9 4.5 1.3 6.5L12 17l-5.9 3.3 1.3-6.5L2.5 9.3l6.6-.8z" /></svg>
+        </span>
+        <p class="qm-eyebrow">Tu oferta</p>
+        <p class="qm-title">Rinomodelación sin cirugía</p>
+        <p class="qm-promise">Un perfil más armónico en una sola sesión, con un resultado natural.</p>
+        <ul class="qm-items">
+          <li>
+            <span class="qm-ico">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4" /><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7" /></svg>
+            </span>
+            <span><b>Para quién</b>Mujeres de 28 a 42 con miedo a que se note</span>
+          </li>
+          <li>
+            <span class="qm-ico">
+              <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+            </span>
+            <span><b>Por qué te eligen</b>Lo planificás con ella, sin quirófano</span>
+          </li>
+        </ul>
+      </div>
     </div>
 
     <div class="qcard" data-quiz data-phone={waPhone}>
@@ -241,7 +297,7 @@ const avatars = [guillermo, carolina].filter((c) => c.photo);
   .qmock {
     position: relative;
     width: 100%;
-    height: 22em;
+    padding-bottom: 2.6em;
     margin-top: var(--g-space-6);
     font-size: clamp(8px, 2.35vw, 12.5px);
     text-align: left;
@@ -260,24 +316,280 @@ const avatars = [guillermo, carolina].filter((c) => c.photo);
     box-shadow: var(--g-shadow-xl);
   }
 
-  .qmock__card img {
+  .qmock__card {
+    padding: 1.4em;
+    color: var(--g-text);
+    background: linear-gradient(180deg, var(--g-neutral-800), var(--g-neutral-900));
+  }
+
+  .qmock svg {
     display: block;
     width: 100%;
-    height: auto;
+    height: 100%;
+  }
+
+  .qmock p,
+  .qmock ul,
+  .qmock ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .qm-label {
+    font-size: 0.95em;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--g-text-subtle);
+  }
+
+  /* Servicios, con el estrella marcado. */
+  .qm-servs {
+    display: grid;
+    gap: 0.55em;
+    margin-top: 1em !important;
+  }
+
+  .qm-servs li {
+    display: flex;
+    align-items: center;
+    gap: 0.6em;
+    padding: 0.7em 0.85em;
+    border: 1px solid var(--g-hairline);
+    border-radius: 0.7em;
+    background: var(--g-fill);
+    font-size: 1.15em;
+    font-weight: 500;
+  }
+
+  .qm-servs svg {
+    flex: none;
+    width: 1.15em;
+    height: 1.15em;
+    fill: none;
+    stroke: var(--g-neutral-500);
+    stroke-width: 1.6;
+    stroke-linejoin: round;
+  }
+
+  .qm-servs .is-star {
+    border-color: var(--g-accent-border);
+    background: var(--g-accent-subtle);
+    color: var(--g-text-strong);
+  }
+
+  .qm-servs .is-star svg {
+    fill: var(--g-accent);
+    stroke: var(--g-accent);
+  }
+
+  .qm-sname small {
+    display: block;
+    font-size: 0.68em;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--g-text-accent);
+  }
+
+  .qm-servs .is-add {
+    justify-content: center;
+    border-style: dashed;
+    background: none;
+    color: var(--g-text-subtle);
+    font-size: 1em;
+  }
+
+  /* Guion: un reel con su subtítulo y la estructura del guion. */
+  .qm-reel {
+    position: relative;
+    display: grid;
+    place-items: center;
+    height: 14em;
+    margin-top: 1em;
+    border-radius: 0.8em;
+    background:
+      radial-gradient(circle at 50% 30%, rgba(234, 190, 63, 0.22), transparent 60%),
+      linear-gradient(160deg, var(--g-neutral-700), var(--g-neutral-950));
+  }
+
+  .qm-play {
+    width: 3.4em;
+    height: 3.4em;
+    padding: 0.85em 0.75em 0.85em 0.95em;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+  }
+
+  .qm-play svg {
+    fill: #fff;
+  }
+
+  .qm-caption {
+    position: absolute;
+    right: 0.8em;
+    bottom: 0.9em;
+    left: 0.8em;
+    padding: 0.45em 0.6em;
+    border-radius: 0.4em;
+    background: rgba(0, 0, 0, 0.6);
+    font-size: 1.1em;
+    font-weight: 700;
+    line-height: 1.25;
+    text-align: center;
+  }
+
+  .qm-parts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4em;
+    margin-top: 0.9em !important;
+  }
+
+  .qm-parts li {
+    padding: 0.3em 0.7em;
+    border: 1px solid var(--g-hairline);
+    border-radius: 99em;
+    font-size: 0.9em;
+    color: var(--g-text-muted);
+  }
+
+  /* Oferta: la tarjeta principal. */
+  .qm-steps {
+    display: flex;
+    justify-content: center;
+    gap: 1.4em;
+    font-size: 0.9em;
+    color: var(--g-text-subtle);
+  }
+
+  .qm-steps li {
+    display: flex;
+    align-items: center;
+    gap: 0.4em;
+  }
+
+  .qm-steps li::before {
+    content: '';
+    width: 0.55em;
+    height: 0.55em;
+    border-radius: 50%;
+    border: 1px solid currentColor;
+  }
+
+  .qm-steps .is-on {
+    color: var(--g-text-accent);
+    font-weight: 600;
+  }
+
+  .qm-steps .is-on::before {
+    background: currentColor;
+  }
+
+  .qm-star {
+    display: block;
+    width: 3em;
+    height: 3em;
+    margin: 1em auto 0;
+    padding: 0.65em;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(234, 190, 63, 0.3), rgba(234, 190, 63, 0.08));
+    border: 1px solid var(--g-accent-border);
+    box-shadow: 0 0 30px rgba(234, 190, 63, 0.35);
+  }
+
+  .qm-star svg {
+    fill: var(--g-accent);
+  }
+
+  .qm-eyebrow {
+    margin-top: 0.8em !important;
+    font-size: 0.95em;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    text-align: center;
+    color: var(--g-text-accent);
+  }
+
+  .qm-title {
+    margin-top: 0.2em !important;
+    font-family: var(--g-font-display);
+    font-size: 1.85em;
+    font-weight: 700;
+    line-height: 1.1;
+    text-align: center;
+    color: var(--g-text-strong);
+  }
+
+  .qm-promise {
+    margin-top: 0.5em !important;
+    font-size: 1.1em;
+    line-height: 1.35;
+    text-align: center;
+    color: var(--g-text-muted);
+  }
+
+  .qm-items {
+    display: grid;
+    gap: 0.6em;
+    margin-top: 1.1em !important;
+  }
+
+  .qm-items li {
+    display: flex;
+    align-items: center;
+    gap: 0.8em;
+    padding: 0.75em 0.85em;
+    border: 1px solid var(--g-hairline);
+    border-radius: 0.8em;
+    background: var(--g-fill);
+    font-size: 1.05em;
+    line-height: 1.3;
+    color: var(--g-text-muted);
+  }
+
+  .qm-items b {
+    display: block;
+    color: var(--g-text-strong);
+  }
+
+  .qm-ico {
+    flex: none;
+    width: 2.3em;
+    height: 2.3em;
+    padding: 0.5em;
+    border-radius: 0.6em;
+    background: var(--g-accent-subtle);
+  }
+
+  .qm-ico svg {
+    fill: none;
+    stroke: var(--g-accent);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
   .qmock__card--left {
-    transform: translateX(calc(-50% - 16.5em)) rotate(-8deg);
+    padding-right: 2.8em;
+    transform: translateX(calc(-50% - 19em)) rotate(-7deg);
   }
 
   .qmock__card--right {
-    transform: translateX(calc(-50% + 16.5em)) rotate(8deg);
+    padding-left: 2.8em;
+    transform: translateX(calc(-50% + 19em)) rotate(7deg);
   }
 
+  /* La del centro va en el flujo: el alto del mockup sale de ella. */
   .qmock__card--center {
+    position: relative;
     width: 23em;
     top: 0;
-    transform: translateX(-50%);
+    left: auto;
+    margin-inline: auto;
     z-index: 1;
     border-color: var(--g-accent-border);
     box-shadow: var(--g-shadow-xl), 0 0 0 1px var(--g-accent-border), 0 0 60px rgba(234, 190, 63, 0.18);
@@ -711,8 +1023,28 @@ const avatars = [guillermo, carolina].filter((c) => c.photo);
     }
 
     .qmock {
-      height: 17em;
+      padding-bottom: 2.2em;
       margin-top: var(--g-space-4);
+      font-size: 2.3vw;
+    }
+
+    /* En el teléfono no entran tres: servicios a la izquierda y la oferta a
+       la derecha, las dos enteras. El guion queda para pantallas anchas. */
+    .qmock__card--left {
+      top: 4em;
+      left: 0.3em;
+      width: 18em;
+      padding-right: 1.4em;
+      transform: rotate(-5deg);
+    }
+
+    .qmock__card--right {
+      display: none;
+    }
+
+    .qmock__card--center {
+      width: 22em;
+      margin-right: 0.4em;
     }
 
     .qcard {
