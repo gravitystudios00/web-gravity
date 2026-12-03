@@ -60,11 +60,17 @@ export async function asegurarPersonas(db, grupos) {
   // Personas que ya tienen alguna de estas identidades.
   const existente = new Map();
   for (let k = 0; k < claves.length; k += 500) {
+    // json_each primero (CROSS JOIN fija el orden): cada clave se busca por la clave primaria.
+    const tri = claves.slice(k, k + 500).map((x) => {
+      const [c, t, ...v] = x.split('|');
+      return [c, t, v.join('|')];
+    });
     const filas = await todas(
       db,
-      `SELECT cliente || '|' || tipo || '|' || valor AS k, persona_id FROM crm_identidad
-       WHERE cliente || '|' || tipo || '|' || valor IN (SELECT value FROM json_each(?))`,
-      J(claves.slice(k, k + 500))
+      `SELECT i.cliente || '|' || i.tipo || '|' || i.valor AS k, i.persona_id
+       FROM json_each(?) j CROSS JOIN crm_identidad i
+       WHERE i.cliente = json_extract(j.value, '$[0]') AND i.tipo = json_extract(j.value, '$[1]') AND i.valor = json_extract(j.value, '$[2]')`,
+      J(tri)
     );
     for (const f of filas) existente.set(f.k, f.persona_id);
   }
@@ -191,8 +197,9 @@ export async function vincularBot(env, tocados) {
     filas.push(
       ...(await todas(
         db,
-        `SELECT * FROM bot_contacto WHERE cliente || '|' || contacto IN (SELECT value FROM json_each(?))`,
-        J(keys.slice(k, k + 500))
+        `SELECT b.* FROM json_each(?) j CROSS JOIN bot_contacto b
+         WHERE b.cliente = json_extract(j.value, '$[0]') AND b.contacto = json_extract(j.value, '$[1]')`,
+        J(keys.slice(k, k + 500).map((x) => [x.slice(0, x.indexOf('|')), x.slice(x.indexOf('|') + 1)]))
       ))
     );
   const grupos = filas.map((c) => {

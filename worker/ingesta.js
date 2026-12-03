@@ -102,7 +102,14 @@ export async function ingesta(request, env, ctx, url) {
   if (tocados?.length) {
     await sembrarWeb(env);
     await vincularBot(env, tocados);
-    ctx.waitUntil(unificarPendientes(env).catch((e) => console.log('unificar', e?.message)));
+    // La unificación con IA recorre el CRM entero: como mucho una vez cada 30 minutos
+    // (antes corría en cada tanda, ~600 veces por día, y se comía el límite de lecturas de D1).
+    const toca = await env.DB.prepare(
+      `INSERT INTO ingestas (clave, ultima, filas) VALUES ('crm:unificar', datetime('now'), 0)
+       ON CONFLICT (clave) DO UPDATE SET ultima = excluded.ultima WHERE ingestas.ultima < datetime('now', '-30 minutes')
+       RETURNING clave`
+    ).first();
+    if (toca) ctx.waitUntil(unificarPendientes(env).catch((e) => console.log('unificar', e?.message)));
   }
   return json({ ok: true, n: filas.length });
 }

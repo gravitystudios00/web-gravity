@@ -151,17 +151,28 @@ async function numeros(db, cliente, desde, hasta) {
 /** Series diarias para las sparklines y el gráfico principal. */
 async function series(db, cliente, desde, hasta) {
   const c = porCliente(cliente);
+  // Una pasada agrupada por día por tabla (antes era una subconsulta por día: leía todo N veces).
+  // Los días se cortan en hora de Argentina: [ini, fin) son los bordes en UTC de esos días.
+  const ini = `datetime(date(?, ${AR}), '+3 hours')`;
+  const fin = `datetime(date(?, ${AR}), '+1 day', '+3 hours')`;
   const dias = await todas(
     db,
-    `WITH RECURSIVE d(dia) AS (SELECT date(?, ${AR}) UNION ALL SELECT date(dia, '+1 day') FROM d WHERE dia < date(?, ${AR}))
-     SELECT dia,
-       (SELECT COUNT(*) FROM bot_contacto WHERE date(creado, ${AR}) = dia AND etiquetas NOT LIKE '%"contacto_previo"%'${c.sql}) AS conversaciones,
-       (SELECT COUNT(*) FROM bot_contacto WHERE date(agendada_at, ${AR}) = dia${c.sql})
-         + (SELECT COUNT(*) FROM bot_cita WHERE origen = 'calendly' AND contacto IS NULL AND date(creado, ${AR}) = dia${c.sql}) AS agendados,
-       (SELECT SUM(gasto) FROM ads_dia WHERE fecha = dia${c.sql}) AS gasto,
-       (SELECT SUM(seguidores_nuevos) FROM ig_dia WHERE fecha = dia${c.sql}) AS seguidores
-     FROM d`,
-    desde, hasta, ...c.args, ...c.args, ...c.args, ...c.args, ...c.args
+    `WITH RECURSIVE d(dia) AS (SELECT date(?, ${AR}) UNION ALL SELECT date(dia, '+1 day') FROM d WHERE dia < date(?, ${AR})),
+     conv AS (SELECT date(creado, ${AR}) AS dia, COUNT(*) AS n FROM bot_contacto
+       WHERE creado >= ${ini} AND creado < ${fin} AND etiquetas NOT LIKE '%"contacto_previo"%'${c.sql} GROUP BY 1),
+     ag AS (SELECT date(agendada_at, ${AR}) AS dia, COUNT(*) AS n FROM bot_contacto
+       WHERE agendada_at >= ${ini} AND agendada_at < ${fin}${c.sql} GROUP BY 1),
+     cal AS (SELECT date(creado, ${AR}) AS dia, COUNT(*) AS n FROM bot_cita
+       WHERE origen = 'calendly' AND contacto IS NULL AND creado >= ${ini} AND creado < ${fin}${c.sql} GROUP BY 1),
+     g AS (SELECT fecha AS dia, SUM(gasto) AS n FROM ads_dia WHERE fecha >= date(?, ${AR}) AND fecha <= date(?, ${AR})${c.sql} GROUP BY 1),
+     s AS (SELECT fecha AS dia, SUM(seguidores_nuevos) AS n FROM ig_dia WHERE fecha >= date(?, ${AR}) AND fecha <= date(?, ${AR})${c.sql} GROUP BY 1)
+     SELECT d.dia, COALESCE(conv.n, 0) AS conversaciones, COALESCE(ag.n, 0) + COALESCE(cal.n, 0) AS agendados,
+       g.n AS gasto, s.n AS seguidores
+     FROM d LEFT JOIN conv ON conv.dia = d.dia LEFT JOIN ag ON ag.dia = d.dia LEFT JOIN cal ON cal.dia = d.dia
+       LEFT JOIN g ON g.dia = d.dia LEFT JOIN s ON s.dia = d.dia
+     ORDER BY d.dia`,
+    desde, hasta,
+    ...Array.from({ length: 5 }, () => [desde, hasta, ...c.args]).flat()
   );
   return dias;
 }
