@@ -38,6 +38,7 @@ import { recibirEventos, identificar, vidDe, limpiar } from './tracking.js';
 import { panel } from './panel.js';
 import { ingesta } from './ingesta.js';
 import { agencia } from './agencia.js';
+import { mcp, limpiarMcp } from './mcp.js';
 
 const TAGS = {
   vsl_play: 'Web_vio_video',
@@ -65,12 +66,15 @@ export default {
     if (url.pathname.startsWith('/api/panel/')) return panel(request, env, url);
     if (url.pathname.startsWith('/api/ingesta/')) return ingesta(request, env, ctx, url);
     if (url.pathname.startsWith('/api/agencia/')) return agencia(request, env, ctx, url);
+    if (url.pathname === '/mcp' || url.pathname.startsWith('/oauth/') || url.pathname.startsWith('/.well-known/oauth-'))
+      return mcp(request, env, ctx, url);
     return env.ASSETS.fetch(request);
   },
 
   // Cron diario (wrangler.jsonc): borra lo anónimo de más de 180 días.
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(limpiar(env));
+    if (env.DB) ctx.waitUntil(limpiarMcp(env).catch((e) => console.log('limpiarMcp', e)));
   },
 };
 

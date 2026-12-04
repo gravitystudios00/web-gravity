@@ -5,6 +5,8 @@ Cómo sumar a alguien del equipo:
 2. Le manda a esa persona el prompt de abajo, con la invitación reemplazando `<INVITACION>`.
 3. La persona lo pega en Claude Code (o en Claude de escritorio, con permiso para correr comandos). Su Claude crea la contraseña, la guarda en la compu, se conecta y queda listo para consultar.
 
+**Si usa Claude en la web, el celular o la app sin terminal**, este prompt no sirve: que agregue el conector (ver [panel-conector-claude.md](panel-conector-claude.md)). Ahí mismo se usa la invitación.
+
 **Para sacarle el acceso:**
 ```
 npx.cmd wrangler d1 execute gravity-recurso --remote --command "DELETE FROM panel_usuarios WHERE nombre='<nombre>'"

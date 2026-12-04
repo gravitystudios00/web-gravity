@@ -20,7 +20,7 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/mcp", "/oauth/*", "/.well-known/oauth-*"]
   },
   // API de conversiones de Meta (worker/meta.js: /api/capi del quiz y
   // /api/capi-web de la landing). Secrets: META_CAPI_TOKEN (token del conjunto

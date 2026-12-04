@@ -82,6 +82,24 @@ export async function agencia(request, env, ctx, url) {
   }
 }
 
+/**
+ * Lecturas para el conector de Claude (worker/mcp.js): las mismas consultas que la API,
+ * incluido el CRM. p: URLSearchParams.
+ */
+export async function lectura(db, ruta, p) {
+  const cliente = /^[a-z0-9_]{1,30}$/.test(p.get('cliente') || '') ? p.get('cliente') : 'all';
+  const u = { searchParams: p };
+  if (ruta === 'clientes') return clientes(db);
+  if (ruta === 'resumen') return resumen(db, cliente, rango(u));
+  if (ruta === 'bot') return bot(db, cliente, rango(u));
+  if (ruta === 'instagram') return instagram(db, cliente, rango(u));
+  if (ruta === 'anuncios') return anuncios(db, cliente, p.get('semana'));
+  if (ruta === 'crm') return crm(db, cliente, p);
+  if (ruta === 'persona') return persona(db, Number(p.get('id')));
+  if (ruta === 'sugerencias') return sugerencias(db, cliente);
+  throw new Error(`Lectura desconocida: ${ruta}`);
+}
+
 /* --- Clientes e ingestas ------------------------------------------------------------- */
 
 async function clientes(db) {

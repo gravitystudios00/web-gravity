@@ -38,7 +38,7 @@ export async function usuarioAdmin(request, env) {
     if (m && typeof valor === 'string' && valor.length >= 12 && mismaClave(dada, valor)) quien = (m[1] || 'juan').toLowerCase();
   }
   if (quien) return quien;
-  const m = /^([a-z0-9]{2,20})\.(.{24,})$/.exec(dada);
+  const m = /^([a-z0-9]{2,20})\.(.{14,})$/.exec(dada);
   if (!m || !env.DB) return null;
   const u = await env.DB.prepare('SELECT sal, hash FROM panel_usuarios WHERE nombre = ?').bind(m[1]).first().catch(() => null);
   if (!u || !mismaClave(await sha256(u.sal + m[2]), u.hash)) return null;
@@ -54,7 +54,7 @@ export async function altaUsuario(env, body) {
   const inv = String(body?.invitacion || '').trim();
   const clave = String(body?.clave || '');
   if (!/^[A-Za-z0-9_-]{20,80}$/.test(inv)) return { status: 400, error: 'Invitación inválida.' };
-  if (clave.length < 24 || clave.length > 120) return { status: 400, error: 'La contraseña tiene que tener entre 24 y 120 caracteres.' };
+  if (clave.length < 14 || clave.length > 120) return { status: 400, error: "La contraseña tiene que tener entre 14 y 120 caracteres." };
   const h = await sha256(inv);
   const fila = await env.DB.prepare(
     "UPDATE panel_invitaciones SET usada = datetime('now') WHERE hash = ? AND usada IS NULL AND vence > datetime('now') RETURNING nombre",
