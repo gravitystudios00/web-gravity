@@ -31,7 +31,7 @@ la visita. Analytics y Clarity las leen solas.
 | Dónde está el link | URL |
 |---|---|
 | Mensaje de bienvenida de Cleo (Chatwoot, desde 02/11/2026) | `https://gravity-studios.com/?utm_source=whatsapp&utm_medium=cleo&cw=<código>` |
-| Bio de Instagram (@gravity.clinicas) | `https://gravity-studios.com/?utm_source=instagram&utm_medium=bio&utm_content=gravity.clinicas` |
+| Bio de Instagram (@gravity.ia) | **`gravity-studios.com/ig`** (link corto: redirige a `/?utm_source=instagram&utm_medium=bio&utm_content=gravity.ia`, así en la bio no se ven los UTM) |
 | ~~Mensaje de Cleo en ManyChat~~ (hasta 28/10/2026) | `…&utm_medium=cleo&mc={{ID de contacto}}` |
 
 - **El link de Cleo lo arma el bot solo** (nodo "Armar respuesta" del workflow
@@ -48,7 +48,7 @@ la visita. Analytics y Clarity las leen solas.
 | `utm_source` | De qué plataforma viene | `whatsapp`, `instagram` |
 | `utm_medium` | Desde qué lugar de esa plataforma | `cleo` (mensaje automático), `bio` (perfil) |
 | `utm_campaign` | Campaña puntual (opcional) | — (todavía no se usa) |
-| `utm_content` | Qué cuenta o pieza puntual (opcional) | `gravity.clinicas` (bio de esa cuenta) |
+| `utm_content` | Qué cuenta o pieza puntual (opcional) | `gravity.ia` (bio de esa cuenta) |
 | `cw` | Código del contacto en el bot de Chatwoot: identifica a la persona | lo genera el bot |
 | `mc` | ID del contacto en ManyChat (links viejos) | lo completaba ManyChat |
 
@@ -64,6 +64,12 @@ la visita. Analytics y Clarity las leen solas.
   etiquetas. Un código al azar no se puede adivinar.
 - **Dónde verlo:** en la nota interna que deja el bot al pasarle la charla a
   una persona, línea **"Web (Clarity): <código>"**.
+
+### Links cortos
+
+Los links cortos (para bios o materiales, sin que se vean los UTM) están en
+`public/_redirects`: una línea por link, `ruta  destino  302`. Hoy:
+`/ig` → bio de @gravity.ia.
 
 ### Links nuevos
 

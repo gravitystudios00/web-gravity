@@ -1,0 +1,8 @@
+# Links cortos para poner en bios y materiales sin que se vean los UTM.
+# Cloudflare los resuelve antes de servir la página. 302 (temporal) para que
+# el navegador no la guarde y se pueda cambiar el destino cuando haga falta.
+# Agregar uno nuevo: una línea "ruta  destino  302" (ver docs/tracking-y-medicion.md).
+
+# Bio de Instagram de @gravity.ia
+/ig   /?utm_source=instagram&utm_medium=bio&utm_content=gravity.ia   302
+/ig/  /?utm_source=instagram&utm_medium=bio&utm_content=gravity.ia   302
