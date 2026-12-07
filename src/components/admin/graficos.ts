@@ -207,3 +207,129 @@ function mostrarEtiqueta(i: number, n: number, cada: number) {
   if (i === n - 1) return (n - 1) % cada === 0 || (n - 1) % cada >= cada / 2 + 0.5;
   return i % cada === 0;
 }
+
+/**
+ * Curva de retención de un video: eje Y de 0 a 100 % (los que siguen mirando), eje X en segundos.
+ * puntos[i] corresponde al segundo tramos[i]. Marca los 3 s y, si se pasa, el tiempo medio visto.
+ * Si los valores vienen en cantidades (no en %), se pasan a % del primero.
+ */
+export function curvaRetencion(
+  puntos: (number | null)[],
+  tramos: number[],
+  opts: { duracion?: number | null; medio?: number | null; nombre?: string; comparar?: { nombre: string; puntos: (number | null)[] } } = {}
+) {
+  const norm = (v: (number | null)[]) => {
+    const n = v.map((x) => (x == null ? null : Number(x)));
+    const max = Math.max(0, ...n.filter((x): x is number => x != null));
+    const base = max > 100 ? n.find((x) => x) || 1 : 100;
+    return n.map((x) => (x == null ? null : Math.min(100, (x / base) * 100)));
+  };
+  // Los videos cortos traen ceros al final (después de que termina): se deja uno solo.
+  const todo = norm(puntos);
+  let fin = todo.length;
+  while (fin > 2 && !todo[fin - 1] && !todo[fin - 2]) fin--;
+  const serie = todo.slice(0, fin);
+  const pares = serie.map((y, i) => [tramos[i], y] as [number, number | null]).filter(([x, y]) => x != null && y != null) as [number, number][];
+  if (pares.length < 2) return '<p class="vacio">Todavía no hay curva de retención para este video.</p>';
+  const W = 640;
+  const H = 240;
+  const pad = { t: 14, r: 12, b: 30, l: 40 };
+  const iw = W - pad.l - pad.r;
+  const ih = H - pad.t - pad.b;
+  const xmax = Math.max(opts.duracion || 0, pares[pares.length - 1][0], 3);
+  const x = (s: number) => pad.l + (Math.min(s, xmax) / xmax) * iw;
+  const y = (v: number) => pad.t + ih - (v / 100) * ih;
+  const camino = (ps: [number, number][]) => ps.map(([s, v], i) => `${i ? 'L' : 'M'}${x(s).toFixed(1)},${y(v).toFixed(1)}`).join('');
+  const grilla = [0, 25, 50, 75, 100]
+    .map((v) => `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}" stroke="${COLOR.grilla}"/><text x="${pad.l - 6}" y="${y(v) + 4}" text-anchor="end" class="eje">${v}%</text>`)
+    .join('');
+  const pasoX = xmax <= 20 ? 5 : xmax <= 60 ? 10 : 30;
+  const ejeX = Array.from({ length: Math.floor(xmax / pasoX) + 1 }, (_, k) => k * pasoX)
+    .map((s) => `<text x="${x(s)}" y="${H - 10}" text-anchor="middle" class="eje">${s}s</text>`)
+    .join('');
+  const marca = (s: number, texto: string) =>
+    `<line x1="${x(s)}" x2="${x(s)}" y1="${pad.t}" y2="${pad.t + ih}" stroke="rgba(255,255,255,.25)" stroke-dasharray="3 4"/>
+     <text x="${x(s) + 4}" y="${pad.t + 10}" class="eje">${esc(texto)}</text>`;
+  let comparar = '';
+  if (opts.comparar) {
+    const c = norm(opts.comparar.puntos)
+      .map((v, i) => [tramos[i], v] as [number, number | null])
+      .filter(([s, v]) => s != null && v != null) as [number, number][];
+    if (c.length > 1) comparar = `<path d="${camino(c)}" fill="none" stroke="${COLOR.contexto}" stroke-width="2" stroke-dasharray="5 4"/>`;
+  }
+  const zonas = pares
+    .map(([s, v], i) => {
+      const sig = pares[i + 1]?.[0] ?? xmax;
+      const ant = pares[i - 1]?.[0] ?? 0;
+      const x0 = (x(ant) + x(s)) / 2;
+      const x1 = (x(s) + x(sig)) / 2;
+      return `<rect x="${x0}" y="${pad.t}" width="${Math.max(1, x1 - x0)}" height="${ih}" fill="transparent"
+        data-tip="${esc(`<b>Segundo ${s}${pares[i + 1] && sig - s > 1 ? `–${sig}` : ''}</b><br>Siguen mirando: ${num(v, 1)} %`)}"/>`;
+    })
+    .join('');
+  const final = pares[pares.length - 1];
+  return `<div class="leyenda"><span><i style="background:${COLOR.marca}"></i>${esc(opts.nombre || 'Siguen mirando')}</span>${
+    comparar ? `<span><i style="background:${COLOR.contexto}"></i>${esc(opts.comparar!.nombre)}</span>` : ''
+  }</div>
+  <svg class="grafico" viewBox="0 0 ${W} ${H}" role="img" aria-label="Curva de retención: a los ${final[0]} s siguen mirando el ${Math.round(final[1])} %">
+    ${grilla}${ejeX}
+    <path d="${camino(pares)}L${x(final[0])},${pad.t + ih}L${x(pares[0][0])},${pad.t + ih}Z" fill="${COLOR.marca}" opacity=".1"/>
+    ${comparar}
+    <path d="${camino(pares)}" fill="none" stroke="${COLOR.marca}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+    ${marca(3, '3 s')}${opts.medio ? marca(opts.medio, `medio ${num(opts.medio, 1)} s`) : ''}
+    ${zonas}
+  </svg>`;
+}
+
+/**
+ * Varias series sobre un eje X numérico (por ejemplo días de vida de una publicación).
+ * La primera va destacada en amarillo; las demás, en gris punteado (contexto o mediana).
+ */
+export function lineas(
+  series: { nombre: string; puntos: { x: number; y: number | null }[] }[],
+  opts: { x?: (v: number) => string; y?: (v: number) => string; vacio?: string } = {}
+) {
+  const sx = series.map((s) => ({ ...s, puntos: s.puntos.filter((p) => p.y != null && Number.isFinite(p.x)) as { x: number; y: number }[] }));
+  const todos = sx.flatMap((s) => s.puntos);
+  if (!sx[0] || sx[0].puntos.length < 2) return `<p class="vacio">${esc(opts.vacio || 'Todavía no hay suficientes mediciones.')}</p>`;
+  const fx = opts.x || ((v: number) => num(v));
+  const fy = opts.y || ((v: number) => num(v));
+  const W = 640;
+  const H = 220;
+  const pad = { t: 12, r: 12, b: 28, l: 52 };
+  const iw = W - pad.l - pad.r;
+  const ih = H - pad.t - pad.b;
+  const xmin = Math.min(...todos.map((p) => p.x));
+  const xmax = Math.max(...todos.map((p) => p.x), xmin + 1);
+  const ymax = Math.max(1, ...todos.map((p) => p.y)) * 1.08;
+  const x = (v: number) => pad.l + ((v - xmin) / (xmax - xmin)) * iw;
+  const y = (v: number) => pad.t + ih - (v / ymax) * ih;
+  const grilla = [0, 1, 2, 3]
+    .map((k) => {
+      const v = (ymax * k) / 3;
+      return `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}" stroke="${COLOR.grilla}"/><text x="${pad.l - 6}" y="${y(v) + 4}" text-anchor="end" class="eje">${esc(fy(v))}</text>`;
+    })
+    .join('');
+  const ejeX = [0, 1, 2, 3, 4]
+    .map((k) => xmin + ((xmax - xmin) * k) / 4)
+    .map((v) => `<text x="${x(v)}" y="${H - 8}" text-anchor="middle" class="eje">${esc(fx(v))}</text>`)
+    .join('');
+  const trazos = sx
+    .map((s, i) => {
+      const d = s.puntos
+        .sort((a, b) => a.x - b.x)
+        .map((p, k) => `${k ? 'L' : 'M'}${x(p.x).toFixed(1)},${y(p.y).toFixed(1)}`)
+        .join('');
+      const color = i ? COLOR.contexto : COLOR.marca;
+      const pts = s.puntos
+        .map(
+          (p) => `<circle cx="${x(p.x)}" cy="${y(p.y)}" r="${i ? 3 : 3.5}" fill="${color}" stroke="var(--g-surface)" stroke-width="1.5"
+            data-tip="${esc(`<b>${esc(s.nombre)}</b><br>${esc(fx(p.x))}: ${esc(fy(p.y))}`)}"/>`
+        )
+        .join('');
+      return `<path d="${d}" fill="none" stroke="${color}" stroke-width="2" ${i ? 'stroke-dasharray="5 4"' : ''} stroke-linejoin="round"/>${pts}`;
+    })
+    .join('');
+  return `<div class="leyenda">${sx.map((s, i) => `<span><i style="background:${i ? COLOR.contexto : COLOR.marca}"></i>${esc(s.nombre)}</span>`).join('')}</div>
+  <svg class="grafico" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(sx.map((s) => s.nombre).join(' y '))}">${grilla}${ejeX}${trazos}</svg>`;
+}

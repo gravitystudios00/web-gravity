@@ -1,10 +1,14 @@
 /**
  * Super panel de la agencia (/admin/): Agencia · Gravity · Caro · Guille.
- * Lee /api/agencia/* (worker/agencia.js) con la clave ADMIN_KEY, que se pide
- * una vez y queda en este navegador (la misma del panel web y del recurso).
- * La vista actual queda en el hash (#c=caro&t=bot) para poder compartirla.
+ * Lee /api/agencia/* (worker/agencia.js) con la clave del panel, que se pide una vez y queda en
+ * este navegador (la misma del panel web y del recurso). Un usuario de un cliente solo ve su cliente.
+ *
+ * Rápido: lo ya leído se muestra al instante desde la caché y se actualiza por detrás; los pedidos
+ * de una vista van en paralelo y uno nuevo cancela al anterior; mientras carga, la vista anterior
+ * queda atenuada. La vista, la semana y los filtros del CRM quedan en el hash (#c=caro&t=crm&r=cerro).
  */
-import { anillo, activarTooltips, barrasH, barrasYLinea, embudo, esc, linea, num, sparkline } from './graficos';
+import { anillo, activarTooltips, barrasH, barrasYLinea, curvaRetencion, embudo, esc, linea, lineas, num, sparkline } from './graficos';
+import { local, tabla, type Col, type Pedido } from './tabla';
 
 const KEY = 'g_admin_key';
 const root = document.querySelector<HTMLElement>('[data-agencia]')!;
@@ -19,33 +23,45 @@ try {
   key = localStorage.getItem(KEY) || '';
 } catch {}
 
-type Cliente = { slug: string; nombre: string; tiene: string[]; config: any; zona: string };
+type Cliente = { slug: string; nombre: string; tiene: string[]; config: any; zona: string; moneda: string };
+const CRM_VACIO = { q: '', estado: '', canal: '', temp: '', resultado: '', asistencia: '', orden: '', offset: 0 };
 const estado = {
   cliente: 'all',
   tab: 'resumen',
   dias: 7,
   semana: '' as string,
-  crm: { q: '', estado: '', canal: '', temp: '' },
+  pubs: '90' as 'periodo' | '90' | 'todas',
+  crm: { ...CRM_VACIO },
 };
 let clientes: Cliente[] = [];
 let ESTADOS: Record<string, string> = {};
+let acceso: { usuario: string; cliente: string | null } = { usuario: '', cliente: null };
 
 /* --- Utilidades ----------------------------------------------------------------- */
 
 const utc = (d: Date) => d.toISOString().replace('T', ' ').slice(0, 19);
 const fecha = (ts: string | null, opts: Intl.DateTimeFormatOptions = { dateStyle: 'short', timeStyle: 'short' }) =>
-  ts ? new Date(ts.replace(' ', 'T') + (ts.includes('Z') || ts.includes('+') ? '' : 'Z')).toLocaleString('es-AR', opts) : '—';
+  ts ? new Date(ts.replace(' ', 'T') + (ts.includes('Z') || ts.includes('+') || ts.length <= 10 ? (ts.length <= 10 ? 'T12:00:00' : '') : 'Z')).toLocaleString('es-AR', opts) : '—';
 const diaCorto = (d: string) => new Date(d + 'T12:00:00').toLocaleDateString('es-AR', { day: 'numeric', month: 'short' });
 const hace = (ts: string | null) => {
   if (!ts) return '—';
   const m = (Date.now() - new Date(ts.replace(' ', 'T') + 'Z').getTime()) / 6e4;
+  if (m < 0) return `en ${Math.round(-m / 1440) || 1} d`;
   if (m < 60) return `hace ${Math.max(1, Math.round(m))} min`;
   if (m < 1440) return `hace ${Math.round(m / 60)} h`;
   return `hace ${Math.round(m / 1440)} d`;
 };
-const plata = (v: number | null) => (v == null ? '—' : `US$ ${num(v, v < 100 ? 2 : 0)}`);
-const pct = (v: number | null, dec = 1) => (v == null ? '—' : `${num(v * 100, dec)} %`);
+const SIMBOLO: Record<string, string> = { USD: 'US$', ARS: '$', COP: 'COP $', EUR: '€', MXN: 'MX$' };
+const plata = (v: number | null | undefined, moneda = 'USD') =>
+  v == null ? '—' : `${SIMBOLO[moneda] || moneda + ' '} ${num(v, Math.abs(v) < 100 ? 2 : 0)}`;
+const pct = (v: number | null | undefined, dec = 1) => (v == null ? '—' : `${num(v * 100, dec)} %`);
+const pct100 = (v: number | null | undefined, dec = 1) => (v == null ? '—' : `${num(v, dec)} %`);
 const nombreCliente = (slug: string) => clientes.find((c) => c.slug === slug)?.nombre || slug;
+const clienteActual = () => clientes.find((x) => x.slug === estado.cliente);
+/** Moneda de la cuenta de anuncios y de las ventas del cliente. */
+const monedaAds = (slug?: string) => clientes.find((c) => c.slug === (slug || estado.cliente))?.moneda || 'USD';
+const monedaVentas = (slug?: string) => clientes.find((c) => c.slug === (slug || estado.cliente))?.config?.moneda_ventas || monedaAds(slug);
+const segundos = (s: number | null | undefined) => (s == null ? '—' : `${num(s, s < 10 ? 1 : 0)} s`);
 
 function rango() {
   const desde = new Date();
@@ -54,19 +70,89 @@ function rango() {
   return { desde: utc(desde), hasta: utc(new Date(Date.now() + 60000)) };
 }
 
-async function api(ruta: string, params: Record<string, string> = {}, body?: unknown) {
-  const qs = new URLSearchParams(params).toString();
+/* --- API: caché, cancelación y errores ---------------------------------------------- */
+
+const cache = new Map<string, { t: number; d: any }>();
+const refrescando = new Set<string>();
+let control = new AbortController();
+let gen = 0;
+
+async function api(ruta: string, params: Record<string, string> = {}, body?: unknown, senal?: AbortSignal) {
+  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== '' && v != null)).toString();
   const res = await fetch(`/api/agencia/${ruta}${qs ? '?' + qs : ''}`, {
     method: body ? 'POST' : 'GET',
     headers: { 'X-Admin-Key': key, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
+    signal: senal,
   });
   if (res.status === 401) {
     mostrarLogin();
     throw new Error('clave');
   }
-  if (!res.ok) throw new Error(`Error ${res.status}`);
-  return res.json();
+  const d = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(d?.error || `Error ${res.status}`);
+  return d;
+}
+
+/**
+ * Lectura con caché: si ya se leyó, devuelve eso al instante; si tiene más de 20 s, lo vuelve a pedir
+ * por detrás y, si cambió, repinta la vista (solo si sigue siendo la misma).
+ */
+async function leer(ruta: string, params: Record<string, string> = {}) {
+  const k = ruta + '?' + new URLSearchParams(params).toString();
+  const c = cache.get(k);
+  const g = gen;
+  if (c && Date.now() - c.t < 10 * 60e3) {
+    if (Date.now() - c.t > 20e3 && !refrescando.has(k)) {
+      refrescando.add(k);
+      api(ruta, params)
+        .then((d) => {
+          const cambio = JSON.stringify(d) !== JSON.stringify(c.d);
+          cache.set(k, { t: Date.now(), d });
+          if (cambio && g === gen) render(true);
+        })
+        .catch(() => {})
+        .finally(() => refrescando.delete(k));
+    }
+    return c.d;
+  }
+  const d = await api(ruta, params, undefined, control.signal);
+  cache.set(k, { t: Date.now(), d });
+  return d;
+}
+/** Después de un cambio (asistencia, cierre, estado…) se descarta lo leído. */
+const olvidar = () => cache.clear();
+
+/** Aviso flotante abajo (errores de acciones y confirmaciones). */
+function aviso(texto: string, tipo: 'bien' | 'mal' = 'bien') {
+  let el = document.querySelector<HTMLElement>('.ag-aviso');
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'ag-aviso';
+    el.setAttribute('role', 'status');
+  }
+  // Con la hoja abierta (modal) el aviso va adentro, si no queda tapado.
+  const dueño = hoja.open ? hoja : document.body;
+  if (el.parentElement !== dueño) dueño.append(el);
+  el.textContent = texto;
+  el.dataset.tipo = tipo;
+  el.hidden = false;
+  clearTimeout((el as any)._t);
+  (el as any)._t = setTimeout(() => (el!.hidden = true), tipo === 'mal' ? 6000 : 2500);
+}
+
+/** Corre una acción del panel: si falla, avisa y no deja nada a medias. */
+async function accion<T>(fn: () => Promise<T>, boton?: HTMLElement | null): Promise<T | undefined> {
+  const b = boton as HTMLButtonElement | null;
+  if (b) b.disabled = true;
+  try {
+    return await fn();
+  } catch (e: any) {
+    if (e?.message !== 'clave') aviso(`No se pudo guardar: ${e?.message || 'error'}. Probá de nuevo.`, 'mal');
+    return undefined;
+  } finally {
+    if (b) b.disabled = false;
+  }
 }
 
 /** Cambio contra el período anterior. `menosEsMejor` para costos. */
@@ -78,6 +164,15 @@ function delta(actual: number | null, anterior: number | null, menosEsMejor = fa
   return `<span class="delta ${bueno ? 'delta--bien' : 'delta--mal'}">${d > 0 ? '↑' : '↓'} ${num(Math.abs(d) * 100)} %</span>`;
 }
 
+/** Comparación contra la mediana: "2,3× la mediana" en verde o rojo. */
+function vsMediana(v: number | null | undefined, m: number | null | undefined, menosEsMejor = false) {
+  if (v == null || !m) return '';
+  const r = v / m;
+  const bueno = menosEsMejor ? r < 1 : r > 1;
+  if (Math.abs(r - 1) < 0.05) return '<span class="delta">= mediana</span>';
+  return `<span class="delta ${bueno ? 'delta--bien' : 'delta--mal'}" data-tip="Mediana de la cuenta: ${num(m, 1)}">${num(r, r < 10 ? 1 : 0)}× mediana</span>`;
+}
+
 function tarjeta(titulo: string, valor: string, extra: string, serie?: number[], nota?: string) {
   return `<article class="kpi">
     <header><span>${esc(titulo)}</span>${extra}</header>
@@ -86,37 +181,68 @@ function tarjeta(titulo: string, valor: string, extra: string, serie?: number[],
   </article>`;
 }
 
-const cargando = () => (vista.innerHTML = '<div class="cargando" aria-live="polite">Cargando…</div>');
+/** Escribe la vista solo si sigue siendo la pedida (una respuesta vieja no pisa a la nueva). */
+function pintar(g: number, html: string) {
+  if (g !== gen) return false;
+  vista.innerHTML = html;
+  return true;
+}
 
 /* --- Navegación ----------------------------------------------------------------- */
 
 function leerHash() {
   const h = new URLSearchParams(location.hash.slice(1));
-  estado.cliente = h.get('c') || 'all';
+  estado.cliente = acceso.cliente || h.get('c') || 'all';
   estado.tab = h.get('t') || 'resumen';
   estado.dias = Number(h.get('d')) || 7;
+  estado.semana = /^\d{4}-\d{2}-\d{2}$/.test(h.get('s') || '') ? h.get('s')! : '';
+  estado.pubs = (['periodo', '90', 'todas'].includes(h.get('p') || '') ? h.get('p') : '90') as any;
+  estado.crm = {
+    ...CRM_VACIO,
+    q: h.get('q') || '',
+    estado: h.get('e') || '',
+    canal: h.get('ca') || '',
+    temp: h.get('te') || '',
+    resultado: h.get('r') || '',
+    asistencia: h.get('a') || '',
+    orden: h.get('o') || '',
+  };
+  const f = h.get('f');
+  if (f) {
+    const [tipo, ...id] = f.split(':');
+    setTimeout(() => abrirFicha(tipo, id.join(':')), 0);
+  }
 }
-function escribirHash() {
+function escribirHash(extra: Record<string, string> = {}) {
   const h = new URLSearchParams({ c: estado.cliente, t: estado.tab, d: String(estado.dias) });
+  if (estado.semana && estado.tab === 'anuncios') h.set('s', estado.semana);
+  if (estado.tab === 'instagram' && estado.pubs !== '90') h.set('p', estado.pubs);
+  if (estado.tab === 'crm') {
+    const c = estado.crm;
+    for (const [k, v] of [['q', c.q], ['e', c.estado], ['ca', c.canal], ['te', c.temp], ['r', c.resultado], ['a', c.asistencia], ['o', c.orden]])
+      if (v) h.set(k, v);
+  }
+  for (const [k, v] of Object.entries(extra)) if (v) h.set(k, v);
   history.replaceState(null, '', '#' + h.toString());
 }
 
 function pintarNav() {
   const seg = $('[data-clientes]');
-  seg.innerHTML = [{ slug: 'all', nombre: 'Agencia' }, ...clientes]
+  const lista = acceso.cliente ? clientes : [{ slug: 'all', nombre: 'Agencia' }, ...clientes];
+  seg.innerHTML = lista
     .map((c) => `<button type="button" data-cliente="${c.slug}" aria-pressed="${c.slug === estado.cliente}">${esc(c.nombre)}</button>`)
     .join('');
   const tabs = $('[data-tabs]');
   if (estado.cliente === 'all') {
     tabs.innerHTML = ['resumen', 'crm'].map((t) => `<button type="button" data-tab="${t}" aria-pressed="${t === estado.tab}">${t === 'crm' ? 'CRM' : 'Resumen'}</button>`).join('');
   } else {
-    const c = clientes.find((x) => x.slug === estado.cliente);
+    const c = clienteActual();
     const lista: [string, string][] = [
       ['resumen', 'Resumen'],
       ['instagram', 'Instagram'],
       ['anuncios', 'Anuncios'],
       ['bot', 'Bot'],
-      ...(c?.tiene.includes('web') ? ([['web', 'Web']] as [string, string][]) : []),
+      ...(c?.tiene.includes('web') && !acceso.cliente ? ([['web', 'Web']] as [string, string][]) : []),
       ['crm', 'CRM'],
     ];
     tabs.innerHTML = lista.map(([t, n]) => `<button type="button" data-tab="${t}" aria-pressed="${t === estado.tab}">${n}</button>`).join('');
@@ -125,42 +251,69 @@ function pintarNav() {
   $('[data-rango]').hidden = estado.tab === 'anuncios' || estado.tab === 'crm' || estado.tab === 'web';
 }
 
-async function render() {
+async function render(silencioso = false) {
+  if (acceso.cliente) estado.cliente = acceso.cliente;
   if (estado.cliente === 'all' && !['resumen', 'crm'].includes(estado.tab)) estado.tab = 'resumen';
-  const c = clientes.find((x) => x.slug === estado.cliente);
-  if (estado.tab === 'web' && !c?.tiene.includes('web')) estado.tab = 'resumen';
-  escribirHash();
+  const c = clienteActual();
+  if (estado.tab === 'web' && (!c?.tiene.includes('web') || acceso.cliente)) estado.tab = 'resumen';
+  const g = ++gen;
+  if (!silencioso) {
+    control.abort();
+    control = new AbortController();
+  }
+  escribirHash(hoja.open && hoja.dataset.abierta ? { f: hoja.dataset.abierta } : {});
   pintarNav();
-  const titulo = $('[data-titulo]');
-  const nombres: Record<string, string> = { resumen: 'Resumen', instagram: 'Instagram', anuncios: 'Anuncios por creativo', bot: 'Bot', web: 'Web', crm: 'CRM' };
-  titulo.textContent = estado.cliente === 'all' ? (estado.tab === 'crm' ? 'CRM de la agencia' : 'Resumen de la agencia') : `${c?.nombre} · ${nombres[estado.tab]}`;
+  const nombres: Record<string, string> = { resumen: 'Resumen', instagram: 'Instagram', anuncios: 'Anuncios', bot: 'Bot', web: 'Web', crm: 'CRM' };
+  $('[data-titulo]').textContent =
+    estado.cliente === 'all' ? (estado.tab === 'crm' ? 'CRM de la agencia' : 'Resumen de la agencia') : `${c?.nombre} · ${nombres[estado.tab]}`;
   $('[data-hoy]').textContent = new Date().toLocaleString('es-AR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  cargando();
+  if (!silencioso) {
+    if (vista.childElementCount && !vista.querySelector('.error')) vista.classList.add('vista--cargando');
+    else vista.innerHTML = '<div class="cargando" aria-live="polite">Cargando…</div>';
+  }
   try {
-    if (estado.tab === 'resumen') await vistaResumen();
-    else if (estado.tab === 'instagram') await vistaInstagram();
-    else if (estado.tab === 'anuncios') await vistaAnuncios();
-    else if (estado.tab === 'bot') await vistaBot();
-    else if (estado.tab === 'web') vistaWeb();
-    else if (estado.tab === 'crm') await vistaCrm();
+    if (estado.tab === 'resumen') await vistaResumen(g);
+    else if (estado.tab === 'instagram') await vistaInstagram(g);
+    else if (estado.tab === 'anuncios') await vistaAnuncios(g);
+    else if (estado.tab === 'bot') await vistaBot(g);
+    else if (estado.tab === 'web') pintar(g, '<iframe class="web" src="/admin/panel/?embed=1" title="Panel de visitantes de la web"></iframe>');
+    else if (estado.tab === 'crm') await vistaCrm(g);
   } catch (e: any) {
-    if (e?.message !== 'clave') vista.innerHTML = `<p class="error">No se pudieron leer los datos (${esc(e?.message)}).</p>`;
+    if (e?.name === 'AbortError' || e?.message === 'clave' || g !== gen) return;
+    pintar(g, `<div class="error-vista"><p class="error">No se pudieron leer los datos (${esc(e?.message)}).</p><button type="button" data-reintentar>Reintentar</button></div>`);
+  } finally {
+    if (g === gen) vista.classList.remove('vista--cargando');
   }
 }
 
 /* --- Resumen (agencia o cliente) ------------------------------------------------- */
 
-function kpis(r: any, serie: any[]) {
+function kpis(r: any, serie: any[], slug: string) {
   const a = r.actual;
   const b = r.anterior;
-  return `<div class="kpis">
+  const mA = monedaAds(slug);
+  const mV = a.moneda || monedaVentas(slug);
+  let html = `<div class="kpis">
     ${tarjeta('Conversaciones nuevas', num(a.conversaciones), delta(a.conversaciones, b.conversaciones), serie.map((d: any) => d.conversaciones), `${num(a.calificados)} calificadas · ${num(a.instagram)} por Instagram`)}
-    ${tarjeta('Agendados', num(a.agendados), delta(a.agendados, b.agendados), serie.map((d: any) => d.agendados), `${pct(a.conversaciones ? a.agendados / a.conversaciones : null, 0)} de las conversaciones · ${num(a.asistieron)} citas hechas`)}
+    ${tarjeta('Agendados', num(a.agendados), delta(a.agendados, b.agendados), serie.map((d: any) => d.agendados), `${pct(a.conversaciones ? a.agendados / a.conversaciones : null, 0)} de las conversaciones`)}
     ${a.gasto != null
-      ? tarjeta('Costo por agendado', plata(a.costo_agendado), delta(a.costo_agendado, b.costo_agendado, true), serie.map((d: any) => d.gasto || 0), `Gasto en anuncios: ${plata(a.gasto)}`)
+      ? tarjeta('Costo por agendado', plata(a.costo_agendado, mA), delta(a.costo_agendado, b.costo_agendado, true), serie.map((d: any) => d.gasto || 0), `Gasto en anuncios: ${plata(a.gasto, mA)}`)
       : tarjeta('Citas hechas', num(a.asistieron), delta(a.asistieron, b.asistieron), undefined, 'Sin gasto de Meta leído en esta cuenta')}
     ${tarjeta('Seguidores netos', a.seguidores == null ? '—' : (a.seguidores > 0 ? '+' : '') + num(a.seguidores), delta(a.seguidores, b.seguidores), serie.map((d: any) => d.seguidores || 0), a.vistas != null ? `${num(a.vistas)} vistas · ${num(a.alcance)} de alcance` : 'Instagram')}
   </div>`;
+  // Lo que se carga en el CRM: asistencia, cierres e ingresos.
+  const conPlata = slug !== 'all';
+  html += `<div class="kpis">
+    ${tarjeta('Vinieron', num(a.asistieron), delta(a.asistieron, b.asistieron), undefined, `${num(a.no_vinieron)} no vinieron${a.asistieron + a.no_vinieron ? ` · ${pct(a.asistieron / (a.asistieron + a.no_vinieron), 0)} de asistencia` : ''}`)}
+    ${tarjeta('Cierres', num(a.cierres), delta(a.cierres, b.cierres), undefined, a.tasa_cierre != null ? `${pct(a.tasa_cierre, 0)} de los que tienen resultado · ${num(a.no_cerraron)} no cerraron` : 'Se cargan en el CRM, en la ficha de cada persona')}
+    ${conPlata ? tarjeta('Ingresos', plata(a.ingresos, mV), delta(a.ingresos, b.ingresos), undefined, a.ticket ? `Ticket medio ${plata(a.ticket, mV)}` : 'Monto de los tratamientos cerrados') : tarjeta('Citas hechas', num(a.asistieron), '', undefined, 'Todas las cuentas')}
+    ${conPlata
+      ? a.roas != null
+        ? tarjeta('Retorno (ROAS)', `${num(a.roas, 1)}×`, delta(a.roas, b.roas), undefined, `Costo por cierre ${plata(a.costo_cierre, mA)}`)
+        : tarjeta('Costo por cierre', plata(a.costo_cierre, mA), '', undefined, a.moneda_ads && a.moneda && a.moneda_ads !== a.moneda ? `Los anuncios están en ${a.moneda_ads} y las ventas en ${a.moneda}` : 'Gasto ÷ cierres del período')
+      : ''}
+  </div>`;
+  return html;
 }
 
 function atencionHtml(at: any, conCliente: boolean) {
@@ -179,18 +332,20 @@ function atencionHtml(at: any, conCliente: boolean) {
   </article>`;
 }
 
-function creativoMini(c: any) {
+function creativoMini(c: any, slug: string) {
   if (!c) return '<p class="vacio">Sin anuncios medidos la semana pasada.</p>';
-  return `<div class="mini-creativo">
-    <b>${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.nombre)}</a>` : esc(c.nombre)}</b>
-    <span>${c.gasto ? `${plata(c.gasto)} · ` : ''}${num(c.conversaciones)} conversaciones · ${num(c.agendados)} agendados${c.costo_agendado ? ` · ${plata(c.costo_agendado)} por agendado` : ''}</span>
+  const abrir = c.creativo_id ? `data-ficha="creativo:${esc(c.creativo_id)}"` : '';
+  return `<div class="mini-creativo" ${abrir}>
+    <b>${esc(c.nombre)}</b>
+    <span>${c.gasto ? `${plata(c.gasto, c.moneda || monedaAds(slug))} · ` : ''}${num(c.conversaciones)} conversaciones · ${num(c.agendados)} agendados${c.costo_agendado ? ` · ${plata(c.costo_agendado, c.moneda || monedaAds(slug))} por agendado` : ''}${c.cierres ? ` · ${num(c.cierres)} cierres` : ''}</span>
   </div>`;
 }
 
-async function vistaResumen() {
-  const r = await api('resumen', { cliente: estado.cliente, ...rango() });
+async function vistaResumen(g: number) {
+  const params = { cliente: estado.cliente, ...rango() };
+  const [r, b] = await Promise.all([leer('resumen', params), estado.cliente === 'all' ? null : leer('bot', params)]);
   const dias = r.series.map((d: any) => ({ etiqueta: diaCorto(d.dia), barra: d.conversaciones, linea: d.agendados }));
-  let html = kpis(r, r.series);
+  let html = kpis(r, r.series, estado.cliente);
   html += `<div class="grid grid--principal">
     <article class="card">
       <header class="card__head"><div><h2>Conversaciones y agendados</h2><p>Por día, todos los canales del bot</p></div></header>
@@ -202,34 +357,36 @@ async function vistaResumen() {
     html += `<h2 class="seccion">Clientes</h2><div class="grid grid--clientes">${r.clientes
       .map((k: any) => {
         const a = k.actual;
+        const mA = monedaAds(k.slug);
         return `<article class="card card--cliente" data-ir="${k.slug}">
           <header class="card__head"><h2>${esc(k.nombre)}</h2><span class="ir">Ver →</span></header>
           ${embudo([
             { nombre: 'Conversaciones', n: a.conversaciones },
             { nombre: 'Calificadas', n: a.calificados },
             { nombre: 'Agendados', n: a.agendados },
+            { nombre: 'Vinieron', n: a.asistieron },
+            { nombre: 'Cerraron', n: a.cierres },
           ])}
           <dl class="datos">
-            <div><dt>Costo por agendado</dt><dd>${plata(a.costo_agendado)} ${delta(a.costo_agendado, k.anterior.costo_agendado, true)}</dd></div>
-            <div><dt>Gasto en anuncios</dt><dd>${plata(a.gasto)}</dd></div>
-            <div><dt>Citas hechas</dt><dd>${num(a.asistieron)} ${delta(a.asistieron, k.anterior.asistieron)}</dd></div>
+            <div><dt>Costo por agendado</dt><dd>${plata(a.costo_agendado, mA)} ${delta(a.costo_agendado, k.anterior.costo_agendado, true)}</dd></div>
+            <div><dt>Gasto en anuncios</dt><dd>${plata(a.gasto, mA)}</dd></div>
+            <div><dt>Ingresos</dt><dd>${plata(a.ingresos, a.moneda || monedaVentas(k.slug))}</dd></div>
             <div><dt>Seguidores netos</dt><dd>${a.seguidores == null ? '—' : num(a.seguidores)} ${delta(a.seguidores, k.anterior.seguidores)}</dd></div>
           </dl>
-          <h3>Mejor creativo de la semana</h3>${creativoMini(k.mejor_creativo)}
+          <h3>Mejor creativo de la semana</h3>${creativoMini(k.mejor_creativo, k.slug)}
         </article>`;
       })
       .join('')}</div>`;
   } else {
-    const b = await api('bot', { cliente: estado.cliente, ...rango() });
-    const c = clientes.find((x) => x.slug === estado.cliente)!;
+    const c = clienteActual()!;
     html += `<div class="grid grid--2">
       <article class="card"><header class="card__head"><div><h2>Embudo del bot</h2><p>Conversaciones nuevas del período, hasta qué fase llegaron</p></div></header>${embudoFases(b, c)}</article>
-      <article class="card"><header class="card__head"><h2>Mejor creativo de la semana</h2></header>${creativoMini(r.mejor_creativo)}
+      <article class="card"><header class="card__head"><h2>Mejor creativo de la semana</h2></header>${creativoMini(r.mejor_creativo, estado.cliente)}
         <h3>Canales</h3>${barrasH(b.canales.map((x: any) => ({ nombre: x.canal === 'ig' ? 'Instagram' : 'WhatsApp', n: x.n, extra: `${num(x.agendados)} agendados` })))}
       </article>
     </div>`;
   }
-  vista.innerHTML = html;
+  pintar(g, html);
 }
 
 function embudoFases(b: any, c: Cliente) {
@@ -241,7 +398,7 @@ function embudoFases(b: any, c: Cliente) {
     for (const [f, k] of porFase) if (f >= i) n += k;
     return { nombre, n, quedan: porFase.get(i) || 0 };
   });
-  pasos[0] = { ...pasos[0], nombre: 'Escribieron', n: total };
+  if (pasos[0]) pasos[0] = { ...pasos[0], nombre: 'Escribieron', n: total };
   const agendados = b.fases.reduce((s: number, f: any) => s + (f.agendados || 0), 0);
   pasos.push({ nombre: 'Agendaron', n: agendados, quedan: undefined as any });
   return embudo(pasos);
@@ -249,9 +406,9 @@ function embudoFases(b: any, c: Cliente) {
 
 /* --- Bot ------------------------------------------------------------------------ */
 
-async function vistaBot() {
-  const c = clientes.find((x) => x.slug === estado.cliente)!;
-  const b = await api('bot', { cliente: estado.cliente, ...rango() });
+async function vistaBot(g: number) {
+  const c = clienteActual()!;
+  const b = await leer('bot', { cliente: estado.cliente, ...rango() });
   const fases: string[] = c.config.fases || [];
   const total = b.fases.reduce((s: number, f: any) => s + f.n, 0);
   const quedan = b.fases
@@ -259,11 +416,13 @@ async function vistaBot() {
     .map((f: any) => ({ nombre: fases[f.fase] || `Fase ${f.fase}`, n: f.n - (f.agendados || 0), extra: `${pct(total ? f.n / total : null, 0)} del total` }));
   const ci = b.citas || {};
   const modos: Record<string, string> = { bot: 'Lo atiende el bot', humano: 'Lo atiende el equipo', listo: 'Terminó el flujo', cerrado: 'Cerrado', silencio: 'No es paciente nuevo' };
-  vista.innerHTML = `
+  pintar(
+    g,
+    `
   <div class="kpis">
     ${tarjeta('Escribieron', num(total), '', undefined, `${num(b.canales.find((x: any) => x.canal === 'ig')?.n || 0)} por Instagram`)}
     ${tarjeta('Citas agendadas', num(ci.total), '', undefined, `${num(ci.confirmadas)} confirmadas · ${num(ci.canceladas)} canceladas`)}
-    ${tarjeta('No vinieron', num(ci.no_vino), '', undefined, `${num(ci.realizadas)} citas hechas`)}
+    ${tarjeta('No vinieron', num(ci.no_vino), '', undefined, `${num(ci.realizadas)} vinieron${ci.sin_marcar ? ` · <a href="#" data-ir-crm="sin_marcar">${num(ci.sin_marcar)} sin marcar</a>` : ''}`)}
     ${tarjeta('Respuesta del equipo', b.respuesta ? minutos(b.respuesta.mediana) : '—', '', undefined, b.respuesta ? `Mediana de ${num(b.respuesta.casos)} pases a una persona` : 'Sin pases en el período')}
   </div>
   <div class="grid grid--2">
@@ -278,31 +437,132 @@ async function vistaBot() {
       ${b.servicios.length ? `<h3>Qué consultan</h3>${barrasH(b.servicios.map((s: any) => ({ nombre: s.servicio, n: s.n, extra: `${num(s.agendados)} agendados` })))}` : ''}
     </article>
     <article class="card"><header class="card__head"><div><h2>Por anuncio</h2><p>Click to WhatsApp: quién llegó por cada anuncio</p></div></header>
-      ${b.anuncios.length ? `<table><thead><tr><th>Anuncio</th><th class="n">Escribieron</th><th class="n">Calificados</th><th class="n">Agendados</th></tr></thead><tbody>${b.anuncios
-        .map((a: any) => `<tr><td>${esc(a.nombre || a.anuncio_id)}</td><td class="n">${num(a.n)}</td><td class="n">${num(a.calificados)}</td><td class="n">${num(a.agendados)}</td></tr>`)
-        .join('')}</tbody></table>` : '<p class="vacio">Nadie llegó desde un anuncio en el período.</p>'}
+      ${b.anuncios.length ? `<div class="tabla"><table><thead><tr><th>Anuncio</th><th class="n">Escribieron</th><th class="n">Calificados</th><th class="n">Agendados</th></tr></thead><tbody>${b.anuncios
+        .map((a: any) => `<tr data-ficha="anuncio:${esc(a.anuncio_id)}"><td>${esc(a.nombre || a.anuncio_id)}</td><td class="n">${num(a.n)}</td><td class="n">${num(a.calificados)}</td><td class="n">${num(a.agendados)}</td></tr>`)
+        .join('')}</tbody></table></div>` : '<p class="vacio">Nadie llegó desde un anuncio en el período.</p>'}
     </article>
-  </div>`;
+  </div>`
+  );
 }
 
 const minutos = (m: number) => (m < 60 ? `${Math.round(m)} min` : m < 1440 ? `${num(m / 60, 1)} h` : `${num(m / 1440, 1)} d`);
 
 /* --- Instagram -------------------------------------------------------------------- */
 
-async function vistaInstagram() {
-  const r = await api('instagram', { cliente: estado.cliente, ...rango() });
+const TIPO_PUB: Record<string, string> = { REELS: 'Reel', FEED: 'Feed', VIDEO: 'Video', STORY: 'Historia' };
+const tipoPub = (p: any) =>
+  p.media_type === 'CAROUSEL_ALBUM' ? `Carrusel${p.hijos ? ` (${p.hijos})` : ''}` : p.media_type === 'IMAGE' ? 'Foto' : TIPO_PUB[p.tipo] || p.tipo || '—';
+
+const COLS_PUBS: Col[] = [
+  { k: 'fecha', t: 'Fecha', fmt: (v) => fecha(v, { day: 'numeric', month: 'short', year: '2-digit' }), csv: (f) => f.fecha },
+  {
+    k: 'texto',
+    t: 'Publicación',
+    fija: true,
+    fmt: (v, f) => `<a href="${esc(f.link)}" target="_blank" rel="noopener">${esc((v || '').slice(0, 70) || tipoPub(f))}</a>
+      <span class="tag">${esc(tipoPub(f))}</span>${f.trial_titulo ? '<span class="tag">Trial</span>' : ''}${f.anuncios ? `<span class="tag tag--ad">Anuncio${f.anuncios > 1 ? ` ×${f.anuncios}` : ''}</span>` : ''}`,
+    csv: (f) => f.texto,
+  },
+  { k: 'cuenta', t: 'Cuenta', oculta: true, fija: true },
+  { k: 'vistas', t: 'Vistas', n: true },
+  { k: 'vistas_1d', t: 'A 1 día', n: true, oculta: true, tip: 'Vistas a las 24 h de publicada' },
+  { k: 'vistas_3d', t: 'A 3 días', n: true, oculta: true },
+  { k: 'vistas_7d', t: 'A 7 días', n: true, tip: 'Vistas a los 7 días: compara piezas a la misma edad' },
+  { k: 'vistas_30d', t: 'A 30 días', n: true, oculta: true },
+  { k: 'alcance', t: 'Alcance', n: true },
+  { k: 'skip_rate', t: 'Se van en 3 s', n: true, dec: 1, sufijo: ' %', tip: '% de las vistas que se van en los primeros 3 segundos (reels)' },
+  { k: 'ret_s', t: 'Tiempo medio', n: true, dec: 1, sufijo: ' s' },
+  { k: 'ret_pct', t: '% visto', n: true, dec: 0, sufijo: ' %', tip: 'Tiempo medio ÷ duración del video' },
+  { k: 'duracion_s', t: 'Duración', n: true, dec: 0, sufijo: ' s', oculta: true },
+  { k: 'likes', t: 'Likes', n: true, oculta: true },
+  { k: 'comentarios', t: 'Comentarios', n: true },
+  { k: 'comentarios_bot', t: 'Coment. al bot', n: true, oculta: true, tip: 'Comentarios con palabra clave que respondió el bot' },
+  { k: 'compartidos', t: 'Compartidos', n: true },
+  { k: 'guardados', t: 'Guardados', n: true },
+  { k: 'follows', t: 'Seguidores', n: true, oculta: true, tip: 'Cuentas que empezaron a seguir desde esta publicación' },
+  { k: 'visitas_perfil', t: 'Visitas al perfil', n: true, oculta: true },
+  { k: 'interacciones', t: 'Interacciones', n: true, oculta: true },
+  { k: 'tasa_interaccion', t: 'Interacción', n: true, dec: 1, sufijo: ' %', oculta: true, tip: 'Interacciones ÷ alcance' },
+  { k: 'tasa_guardado', t: '% guardado', n: true, dec: 2, sufijo: ' %', oculta: true },
+  { k: 'tasa_compartido', t: '% compartido', n: true, dec: 2, sufijo: ' %', oculta: true },
+  { k: 'edad_d', t: 'Días', n: true, oculta: true },
+];
+
+const COLS_HIST: Col[] = [
+  { k: 'fecha', t: 'Fecha', fmt: (v) => fecha(v, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) },
+  { k: 'cuenta', t: 'Cuenta', fija: true, oculta: true },
+  { k: 'vistas', t: 'Vistas', n: true },
+  { k: 'alcance', t: 'Alcance', n: true },
+  { k: 'tasa_adelante', t: 'Pasan rápido', n: true, dec: 0, sufijo: ' %', tip: 'Tocaron para pasar a la siguiente historia' },
+  { k: 'tasa_atras', t: 'Vuelven', n: true, dec: 1, sufijo: ' %', oculta: true },
+  { k: 'tasa_salida', t: 'Se van', n: true, dec: 1, sufijo: ' %', tip: 'Salieron de las historias' },
+  { k: 'respuestas', t: 'Respuestas', n: true },
+  { k: 'compartidos', t: 'Compartidos', n: true, oculta: true },
+  { k: 'follows', t: 'Seguidores', n: true },
+  { k: 'visitas_perfil', t: 'Visitas al perfil', n: true },
+  { k: 'siguiente', t: 'A la cuenta siguiente', n: true, oculta: true },
+  { k: 'link', t: 'Link', fija: true, fmt: (v) => (v ? `<a href="${esc(v)}" target="_blank" rel="noopener">Ver</a>` : '—') },
+];
+
+function desdePubs() {
+  if (estado.pubs === 'todas') return {};
+  if (estado.pubs === 'periodo') return rango();
+  return { desde: utc(new Date(Date.now() - 90 * 864e5)) };
+}
+
+async function vistaInstagram(g: number) {
+  const params = { cliente: estado.cliente, ...rango() };
+  const [r, au] = await Promise.all([leer('instagram', params), leer('audiencia', params)]);
   const cuentas: string[] = [...new Set<string>(r.dias.map((d: any) => d.cuenta))];
-  const suma = (k: string) => r.dias.reduce((s: number, d: any) => s + (d[k] || 0), 0);
+  const suma = (k: string, lista = r.dias) => lista.reduce((s: number, d: any) => s + (d[k] || 0), 0);
   const seguidores = r.cuentas.reduce((s: number, c: any) => s + (c.seguidores || 0), 0);
   const ig = r.publicaciones.filter((p: any) => p.plataforma === 'instagram');
   const otras = r.publicaciones.filter((p: any) => p.plataforma !== 'instagram');
   const interacciones = suma('interacciones');
   const alcance = suma('alcance');
+  const noSeg = suma('alcance_no_seguidores', au.dias);
+  const siSeg = suma('alcance_seguidores', au.dias);
 
   const porCuenta = cuentas
     .map((cu) => {
       const pts = r.dias.filter((d: any) => d.cuenta === cu).map((d: any) => ({ etiqueta: diaCorto(d.fecha), valor: d.seguidores }));
       return `<article class="card"><header class="card__head"><div><h2>@${esc(cu)}</h2><p>Seguidores por día</p></div><b class="grande">${num(r.cuentas.find((c: any) => c.cuenta === cu)?.seguidores)}</b></header>${linea(pts, 'Seguidores')}</article>`;
+    })
+    .join('');
+
+  // Alcance de seguidores y no seguidores por día (todas las cuentas del cliente).
+  const porDia = new Map<string, { s: number; n: number }>();
+  for (const d of au.dias) {
+    const x = porDia.get(d.fecha) || { s: 0, n: 0 };
+    x.s += d.alcance_seguidores || 0;
+    x.n += d.alcance_no_seguidores || 0;
+    porDia.set(d.fecha, x);
+  }
+  const diasAud = [...porDia.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const audiencia = siSeg + noSeg
+    ? `<article class="card"><header class="card__head"><div><h2>Alcance: quién te ve</h2><p>No seguidores (gente nueva) y seguidores, por día</p></div><b class="grande">${pct(noSeg / (siSeg + noSeg), 0)}</b></header>
+        ${barrasYLinea(diasAud.map(([d, x]) => ({ etiqueta: diaCorto(d), barra: x.s, linea: x.n })), { barra: 'Seguidores', linea: 'No seguidores' })}</article>`
+    : '';
+
+  // Demografía de seguidores (la última foto de cada cuenta).
+  const demo = new Map<string, any[]>();
+  for (const d of au.demografia) {
+    const k = `${d.cuenta}|${d.dimension}`;
+    if (!demo.has(k)) demo.set(k, []);
+    demo.get(k)!.push(d);
+  }
+  const GENERO: Record<string, string> = { F: 'Mujeres', M: 'Hombres', U: 'Sin dato' };
+  const demografia = cuentas
+    .filter((cu) => demo.has(`${cu}|age`) || demo.has(`${cu}|city`))
+    .map((cu) => {
+      const edad = (demo.get(`${cu}|age`) || []).sort((a, b) => String(a.valor).localeCompare(String(b.valor)));
+      const gen = demo.get(`${cu}|gender`) || [];
+      const totalGen = gen.reduce((s, x) => s + x.cantidad, 0);
+      const ciudades = (demo.get(`${cu}|city`) || []).slice(0, 8);
+      return `<article class="card"><header class="card__head"><div><h2>Seguidores de @${esc(cu)}</h2><p>Edad, género y ciudad · ${esc(fecha(edad[0]?.fecha || ciudades[0]?.fecha, { day: 'numeric', month: 'short' }))}</p></div></header>
+        ${gen.length ? `<p class="generos">${gen.map((x) => `<span><b>${pct(totalGen ? x.cantidad / totalGen : null, 0)}</b> ${esc(GENERO[x.valor] || x.valor)}</span>`).join('')}</p>` : ''}
+        <div class="grid grid--2 grid--interno"><div><h3>Edad</h3>${barrasH(edad.map((x) => ({ nombre: x.valor, n: x.cantidad })))}</div>
+        <div><h3>Ciudades</h3>${barrasH(ciudades.map((x) => ({ nombre: String(x.valor).split(',')[0], n: x.cantidad })))}</div></div></article>`;
     })
     .join('');
 
@@ -316,8 +576,9 @@ async function vistaInstagram() {
   const trials = [...grupos.entries()]
     .map(([creativo, lista]) => {
       const max = Math.max(1, ...lista.map((t) => t.vistas || 0));
-      const url = lista[0].creativo_url;
-      return `<article class="card card--trial"><header class="card__head"><div><h2>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(creativo)}</a>` : esc(creativo)}</h2><p>${num(lista.length)} variantes${lista[0].formato ? ` · ${esc(lista[0].formato)}` : ''}</p></div></header>
+      const id = lista[0].creativo_id;
+      return `<article class="card card--trial"><header class="card__head"><div><h2>${id ? `<a href="#" data-ficha="creativo:${esc(id)}">${esc(creativo)}</a>` : esc(creativo)}</h2><p>${num(lista.length)} variantes${lista[0].formato ? ` · ${esc(lista[0].formato)}` : ''}</p></div>
+        ${lista[0].creativo_url ? `<a class="tag tag--link" href="${esc(lista[0].creativo_url)}" target="_blank" rel="noopener">Notion</a>` : ''}</header>
         ${barrasH(
           lista
             .sort((a, b) => (b.vistas || 0) - (a.vistas || 0))
@@ -330,21 +591,70 @@ async function vistaInstagram() {
     })
     .join('');
 
-  vista.innerHTML = `
+  const ok = pintar(
+    g,
+    `
   <div class="kpis">
     ${tarjeta('Seguidores', num(seguidores), '', undefined, `${suma('seguidores_nuevos') >= 0 ? '+' : ''}${num(suma('seguidores_nuevos'))} en el período`)}
-    ${tarjeta('Alcance', num(alcance), '', r.dias.map((d: any) => d.alcance || 0), `${num(suma('vistas'))} vistas`)}
+    ${tarjeta('Alcance', num(alcance), '', r.dias.map((d: any) => d.alcance || 0), siSeg + noSeg ? `${pct(noSeg / (siSeg + noSeg), 0)} no te sigue · ${num(suma('vistas'))} vistas` : `${num(suma('vistas'))} vistas`)}
     ${tarjeta('Interacción', alcance ? pct(interacciones / alcance) : '—', '', undefined, `${num(interacciones)} interacciones sobre el alcance`)}
     ${tarjeta('Visitas al perfil', num(suma('visitas_perfil')), '', r.dias.map((d: any) => d.visitas_perfil || 0), `${num(suma('clics_web'))} clics al link`)}
   </div>
-  <div class="grid grid--2">${porCuenta || '<article class="card"><p class="vacio">Todavía no llegaron métricas de Instagram.</p></article>'}</div>
   <article class="card">
-    <header class="card__head"><div><h2>Publicaciones</h2><p>Últimos 30 días antes del período. "A 7 días" compara cada pieza a la misma edad.</p></div></header>
-    ${ig.length ? tablaPublicaciones(ig) : '<p class="vacio">Sin publicaciones medidas.</p>'}
+    <header class="card__head"><div><h2>Publicaciones</h2><p>Tocá una para ver su ficha: crecimiento de vistas, retención, anuncios que la usan y a quién trajo. Filtrá por cualquier métrica.</p></div></header>
+    <div data-tabla-pubs></div>
+  </article>
+  <div class="grid grid--2">${audiencia}${porCuenta || '<article class="card"><p class="vacio">Todavía no llegaron métricas de Instagram.</p></article>'}</div>
+  ${demografia ? `<div class="grid grid--2">${demografia}</div>` : ''}
+  <article class="card">
+    <header class="card__head"><div><h2>Historias</h2><p>Se miden cada 4 horas mientras están publicadas. "Pasan rápido" y "Se van" muestran dónde pierden a la gente.</p></div></header>
+    <div data-tabla-hist></div>
   </article>
   ${bloqueComentarios(r.comentarios)}
   ${trials ? `<h2 class="seccion">Trials por creativo</h2><div class="grid grid--3">${trials}</div>` : ''}
-  ${otras.length ? `<article class="card"><header class="card__head"><div><h2>TikTok y YouTube</h2><p>Comparado con el mismo video en Instagram</p></div></header>${tablaOtras(otras, ig)}</article>` : ''}`;
+  ${otras.length ? `<article class="card"><header class="card__head"><div><h2>TikTok y YouTube</h2><p>Comparado con el mismo video en Instagram</p></div></header>${tablaOtras(otras, ig)}</article>` : ''}`
+  );
+  if (!ok) return;
+  const cli = estado.cliente;
+  tabla(vista.querySelector('[data-tabla-pubs]')!, {
+    id: 'pubs',
+    columnas: COLS_PUBS,
+    orden: 'fecha:desc',
+    buscar: 'Buscar en el texto',
+    nombreCsv: `publicaciones-${cli}`,
+    barra: `<select data-pubs-desde aria-label="Publicadas">
+      <option value="90" ${estado.pubs === '90' ? 'selected' : ''}>Últimos 90 días</option>
+      <option value="periodo" ${estado.pubs === 'periodo' ? 'selected' : ''}>En el período elegido</option>
+      <option value="todas" ${estado.pubs === 'todas' ? 'selected' : ''}>Todas</option></select>
+      <select data-pubs-tipo aria-label="Tipo"><option value="">Todos los tipos</option><option value="reel">Reels</option><option value="carrusel">Carruseles</option><option value="foto">Fotos</option></select>`,
+    cargar: (p) => cargarServidor('publicaciones', p, { cliente: cli, plataforma: 'instagram', tipo: tipoPubs, ...desdePubs() }, (r) =>
+      r.total ? `${num(r.resumen.vistas)} vistas · ${pct100(r.resumen.skip_rate, 0)} se van en 3 s · ${pct100(r.resumen.ret_pct, 0)} visto en promedio · ${num(r.resumen.comentarios)} comentarios` : ''
+    ),
+    abrir: (f) => abrirFicha('publicacion', f.id),
+  });
+  tabla(vista.querySelector('[data-tabla-hist]')!, {
+    id: 'hist',
+    columnas: COLS_HIST,
+    orden: 'fecha:desc',
+    buscar: false,
+    limite: 20,
+    nombreCsv: `historias-${cli}`,
+    vacio: 'Todavía no hay historias medidas (llegan cada 4 horas).',
+    cargar: (p) => cargarServidor('historias', p, { cliente: cli, ...rango() }, (r) =>
+      r.total ? `${num(r.resumen.vistas)} vistas · ${num(r.resumen.respuestas)} respuestas · ${pct100(r.resumen.tasa_salida, 1)} se van en promedio` : ''
+    ),
+  });
+}
+let tipoPubs = '';
+
+/** Pedido de una tabla del servidor (orden, filtros, búsqueda y paginado van en la URL). */
+async function cargarServidor(ruta: string, p: Pedido, fijos: Record<string, string>, resumen?: (r: any) => string) {
+  const params: Record<string, string> = { ...fijos, limite: String(p.limite), offset: String(p.offset) };
+  if (p.orden) params.orden = p.orden;
+  if (p.q) params.q = p.q;
+  Object.assign(params, p.filtros);
+  const r = await leer(ruta, params);
+  return { filas: r.filas, total: r.total, resumen: resumen?.(r) };
 }
 
 /** Comentarios con palabra clave → DM del bot → agenda, por publicación y por palabra. */
@@ -353,9 +663,9 @@ function bloqueComentarios(c: any) {
   const tasa = (a: number, b: number) => (b ? pct(a / b, 0) : '—');
   const pubs = (c.publicaciones || [])
     .map(
-      (p: any) => `<tr>
+      (p: any) => `<tr data-ficha="publicacion:${esc(p.media_id)}">
       <td>${p.fecha ? fecha(p.fecha, { day: 'numeric', month: 'short' }) : '—'}</td>
-      <td class="texto">${p.link ? `<a href="${esc(p.link)}" target="_blank" rel="noopener">${esc((p.texto || '').slice(0, 70) || p.tipo || 'Publicación')}</a>` : `<span>Publicación ${esc(String(p.media_id || '').slice(-6))}</span>`}
+      <td class="texto">${esc((p.texto || '').slice(0, 70) || p.tipo || 'Publicación ' + String(p.media_id || '').slice(-6))}
         ${(p.palabras || '').split(',').filter(Boolean).slice(0, 3).map((w: string) => `<span class="tag">${esc(w)}</span>`).join('')}</td>
       <td class="n">${num(p.personas)}</td><td class="n">${num(p.respondieron)}</td><td class="n">${num(p.calificados)}</td>
       <td class="n"><b>${num(p.agendados)}</b></td><td class="n">${tasa(p.agendados, p.personas)}</td></tr>`
@@ -383,24 +693,6 @@ function bloqueComentarios(c: any) {
   </div>`;
 }
 
-function tablaPublicaciones(ps: any[]) {
-  const MAS = 40;
-  return `<div class="tabla" data-tabla-pubs><table><thead><tr>
-    <th>Fecha</th><th>Publicación</th><th class="n">Vistas</th><th class="n">A 7 días</th><th class="n">Alcance</th>
-    <th class="n">Guardados</th><th class="n">Compartidos</th><th class="n">Comentarios</th><th class="n">Retención</th></tr></thead><tbody>${ps
-    .map(
-      (p, i) => `<tr${i >= MAS ? ' class="extra"' : ''}>
-      <td>${fecha(p.fecha, { day: 'numeric', month: 'short' })}</td>
-      <td class="texto"><a href="${esc(p.link)}" target="_blank" rel="noopener">${esc((p.texto || '').slice(0, 70) || p.tipo)}</a>
-        ${p.trial_titulo ? `<span class="tag">Trial</span>` : ''}${p.tipo === 'FEED' ? '<span class="tag">Carrusel/foto</span>' : ''}
-        ${p.creativo_url ? `<a class="tag tag--link" href="${esc(p.creativo_url)}" target="_blank" rel="noopener">Notion</a>` : ''}</td>
-      <td class="n">${num(p.vistas)}</td><td class="n">${num(p.vistas_7d)}</td><td class="n">${num(p.alcance)}</td>
-      <td class="n">${num(p.guardados)}</td><td class="n">${num(p.compartidos)}</td><td class="n">${num(p.comentarios)}</td>
-      <td class="n">${p.ret_ms ? `${num(p.ret_ms / 1000, 1)} s` : '—'}</td></tr>`
-    )
-    .join('')}</tbody></table></div>${ps.length > MAS ? `<button type="button" class="ver-todas" data-ver-todas>Ver las ${num(ps.length)} publicaciones</button>` : ''}`;
-}
-
 function tablaOtras(ps: any[], ig: any[]) {
   return `<div class="tabla"><table><thead><tr><th>Fecha</th><th>Red</th><th>Video</th><th class="n">Vistas</th><th class="n">En Instagram</th><th class="n">Completado</th></tr></thead><tbody>${ps
     .map((p) => {
@@ -414,32 +706,51 @@ function tablaOtras(ps: any[], ig: any[]) {
 
 /* --- Anuncios ----------------------------------------------------------------------- */
 
-async function vistaAnuncios() {
-  const r = await api('anuncios', { cliente: estado.cliente, ...(estado.semana ? { semana: estado.semana } : {}) });
-  estado.semana = r.semana.lunes;
-  const c = clientes.find((x) => x.slug === estado.cliente)!;
-  const flecha = (a: number | null, b: number | null | undefined, menosEsMejor = false) => (b == null ? '' : delta(a, b, menosEsMejor));
+function colsAnuncios(mA: string, mV: string, flechas: boolean): Col[] {
+  const fl = (k: string, menos = false) => (v: any, f: any) => {
+    const base = k === 'cpr' || k === 'costo_agendado' || k === 'cpm' ? plata(v, f.moneda || mA) : k === 'roas' ? (v == null ? '—' : `${num(v, 1)}×`) : pct(v, k === 'ctr' ? 2 : 1);
+    return flechas && f.anterior ? `${base} ${delta(v, f.anterior[k], menos)}` : base;
+  };
+  return [
+    {
+      k: 'nombre',
+      t: 'Creativo',
+      fmt: (v, f) => `<b>${esc(v)}</b>${f.creativo_id ? '' : '<span class="tag tag--aviso">Sin creativo en Notion</span>'}${f.formato ? `<span class="tag">${esc(f.formato)}</span>` : ''}${
+        f.tiene_curva ? '<span class="tag">Curva</span>' : ''
+      }${f.anuncios?.length > 1 ? `<small class="sutil"> ${f.anuncios.length} anuncios</small>` : ''}`,
+    },
+    { k: 'gasto', t: 'Gasto', n: true, fmt: (v, f) => plata(v, f.moneda || mA) },
+    { k: 'resultados', t: 'Resultados', n: true },
+    { k: 'cpr', t: 'CPR', n: true, fmt: fl('cpr', true), tip: 'Costo por resultado' },
+    { k: 'cpm', t: 'CPM', n: true, fmt: fl('cpm', true), oculta: true },
+    { k: 'hr', t: 'Hook', n: true, escala: 100, dec: 1, sufijo: ' %', fmt: fl('hr'), tip: 'Reproducciones de 3 s ÷ impresiones' },
+    { k: 'hold', t: 'Hold', n: true, escala: 100, dec: 1, sufijo: ' %', fmt: fl('hold'), tip: 'ThruPlays (15 s o completo) ÷ reproducciones de 3 s' },
+    { k: 'rr', t: 'Al 100 %', n: true, escala: 100, dec: 1, sufijo: ' %', fmt: fl('rr'), tip: 'Reproducciones al 100 % ÷ de 3 s', oculta: true },
+    { k: 'p50_pct', t: 'Al 50 %', n: true, escala: 100, dec: 0, sufijo: ' %', oculta: true },
+    { k: 'tiempo_medio_s', t: 'Tiempo medio', n: true, dec: 1, sufijo: ' s', oculta: true },
+    { k: 'ctr', t: 'CTR', n: true, escala: 100, dec: 2, sufijo: ' %', fmt: fl('ctr') },
+    { k: 'conversaciones', t: 'Conversaciones', n: true },
+    { k: 'calificados', t: 'Calificados', n: true, oculta: true },
+    { k: 'agendados', t: 'Agendados', n: true, fmt: (v) => `<b>${num(v)}</b>` },
+    { k: 'asistieron', t: 'Vinieron', n: true },
+    { k: 'cierres', t: 'Cierres', n: true },
+    { k: 'ingresos', t: 'Ingresos', n: true, fmt: (v) => (v ? plata(v, mV) : '—'), oculta: true },
+    { k: 'costo_agendado', t: 'Costo por agendado', n: true, fmt: fl('costo_agendado', true) },
+    { k: 'roas', t: 'ROAS', n: true, dec: 1, sufijo: '×', fmt: fl('roas'), tip: 'Ingresos de los que llegaron por el anuncio ÷ gasto (misma moneda)' },
+  ];
+}
+
+async function vistaAnuncios(g: number) {
+  const r = await leer('anuncios', { cliente: estado.cliente, ...(estado.semana ? { semana: estado.semana } : {}) });
+  if (!estado.semana) {
+    estado.semana = r.semana.lunes;
+    escribirHash();
+  }
+  const c = clienteActual()!;
+  const mA = monedaAds();
+  const mV = monedaVentas();
   const sinMeta = !c.tiene.includes('ads_api');
-  const filas = r.filas
-    .map(
-      (f: any, i: number) => `<tr class="fila-creativo" data-abrir="${i}">
-      <td class="texto"><button type="button" class="expandir" aria-expanded="false" aria-label="Ver anuncios">›</button>
-        ${f.url ? `<a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.nombre)}</a>` : esc(f.nombre)}
-        ${f.creativo_id ? '' : '<span class="tag tag--aviso">Sin creativo en Notion</span>'}${f.formato ? `<span class="tag">${esc(f.formato)}</span>` : ''}</td>
-      ${sinMeta ? '' : `<td class="n">${plata(f.gasto)}</td><td class="n">${num(f.resultados)}</td><td class="n">${plata(f.cpr)} ${flecha(f.cpr, f.anterior?.cpr, true)}</td>
-      <td class="n">${pct(f.hr)} ${flecha(f.hr, f.anterior?.hr)}</td><td class="n">${pct(f.rr)} ${flecha(f.rr, f.anterior?.rr)}</td><td class="n">${pct(f.ctr, 2)}</td>`}
-      <td class="n">${num(f.conversaciones)}</td><td class="n">${num(f.calificados)}</td><td class="n"><b>${num(f.agendados)}</b></td>
-      ${sinMeta ? '' : `<td class="n"><b>${plata(f.costo_agendado)}</b> ${flecha(f.costo_agendado, f.anterior?.costo_agendado, true)}</td>`}
-    </tr>
-    <tr class="fila-anuncios" data-anuncios="${i}" hidden><td colspan="${sinMeta ? 4 : 11}"><ul>${f.anuncios
-      .map(
-        (a: any) => `<li><span>${esc(a.nombre || a.ad_id)}${a.campana ? ` <small>${esc(a.campana)}</small>` : ''}</span>
-          <span>${a.sin_meta ? 'Sin datos de Meta' : `${plata(a.gasto)} · ${num(a.resultados)} resultados`} · ${num(a.conversaciones)} conv. · ${num(a.agendados)} agend.</span></li>`
-      )
-      .join('')}</ul></td></tr>`
-    )
-    .join('');
-  const sinCreativo = r.sin_creativo.length
+  const sinCreativo = r.sin_creativo.length && !acceso.cliente
     ? `<article class="card"><header class="card__head"><div><h2>Anuncios sin creativo</h2><p>El nombre del anuncio no coincide con ningún título del Planificador. Enlazalos una vez y quedan.</p></div></header>
       <ul class="enlazar">${r.sin_creativo
         .map(
@@ -448,28 +759,72 @@ async function vistaAnuncios() {
         )
         .join('')}</ul></article>`
     : '';
-  vista.innerHTML = `
+  const gasto = r.filas.reduce((s: number, f: any) => s + (f.gasto || 0), 0);
+  const agendados = r.filas.reduce((s: number, f: any) => s + (f.agendados || 0), 0);
+  const cierres = r.filas.reduce((s: number, f: any) => s + (f.cierres || 0), 0);
+  const ok = pintar(
+    g,
+    `
   <div class="semana">
     <button type="button" data-semana="-7" aria-label="Semana anterior">‹</button>
     <b>Semana del ${diaCorto(r.semana.lunes)} al ${diaCorto(r.semana.domingo)}</b>
     <button type="button" data-semana="7" aria-label="Semana siguiente">›</button>
-    <span>Las flechas comparan con la semana anterior</span>
+    <span>${plata(gasto, mA)} · ${num(agendados)} agendados · ${num(cierres)} cierres · las flechas comparan con la semana anterior</span>
   </div>
   ${sinMeta ? '<p class="aviso">Meta no deja leer el gasto de esta cuenta: se muestra lo que trajo cada anuncio al bot.</p>' : ''}
   <article class="card">
-    ${r.filas.length ? `<div class="tabla"><table class="tabla-anuncios"><thead><tr><th>Creativo</th>
-      ${sinMeta ? '' : '<th class="n">Gasto</th><th class="n">Resultados</th><th class="n">CPR</th><th class="n">HR</th><th class="n">RR</th><th class="n">CTR</th>'}
-      <th class="n">Conversaciones</th><th class="n">Calificados</th><th class="n">Agendados</th>${sinMeta ? '' : '<th class="n">Costo por agendado</th>'}
-    </tr></thead><tbody>${filas}</tbody></table></div>` : '<p class="vacio">No hubo anuncios con actividad esta semana.</p>'}
+    <header class="card__head"><div><h2>Por creativo</h2><p>Tocá un creativo para ver su curva de retención, sus anuncios, el crecimiento orgánico y a quién trajo. Vinieron y cierres cuentan a la gente que escribió esa semana.</p></div></header>
+    <div data-tabla-creativos></div>
   </article>
-  ${sinCreativo}`;
+  <article class="card">
+    <header class="card__head"><div><h2>Por anuncio</h2><p>Cada anuncio por separado (varios anuncios pueden usar el mismo creativo)</p></div></header>
+    <div data-tabla-ads></div>
+  </article>
+  ${sinCreativo}`
+  );
+  if (!ok) return;
+  const cols = colsAnuncios(mA, mV, true).filter((x) => !sinMeta || ['nombre', 'conversaciones', 'calificados', 'agendados', 'asistieron', 'cierres', 'ingresos'].includes(x.k));
+  tabla(vista.querySelector('[data-tabla-creativos]')!, {
+    id: 'creativos',
+    columnas: cols,
+    orden: sinMeta ? 'conversaciones:desc' : 'gasto:desc',
+    buscar: 'Buscar creativo',
+    nombreCsv: `creativos-${estado.cliente}-${r.semana.lunes}`,
+    vacio: 'No hubo anuncios con actividad esta semana.',
+    cargar: local(r.filas, cols),
+    abrir: (f) => (f.creativo_id ? abrirFicha('creativo', f.creativo_id) : f.anuncios?.[0]?.ad_id && abrirFicha('anuncio', f.anuncios[0].ad_id)),
+  });
+  const ads = r.filas.flatMap((f: any) => (f.anuncios || []).map((a: any) => ({ ...a, nombre: a.nombre || a.ad_id, creativo: f.nombre })));
+  const colsAds: Col[] = [
+    { k: 'nombre', t: 'Anuncio', fmt: (v, f) => `${esc(v)}${f.campana ? ` <small class="sutil">${esc(f.campana)}</small>` : ''}${f.sin_meta ? '<span class="tag">Sin datos de Meta</span>' : ''}` },
+    { k: 'creativo', t: 'Creativo', oculta: true },
+    ...colsAnuncios(mA, mV, false).filter((x) => x.k !== 'nombre' && (!sinMeta || ['conversaciones', 'calificados', 'agendados', 'asistieron', 'cierres'].includes(x.k))),
+    { k: 'rank_calidad', t: 'Calidad', fija: true, oculta: true, fmt: (v) => rank(v) },
+  ];
+  tabla(vista.querySelector('[data-tabla-ads]')!, {
+    id: 'ads',
+    columnas: colsAds,
+    orden: sinMeta ? 'conversaciones:desc' : 'gasto:desc',
+    buscar: 'Buscar anuncio',
+    limite: 25,
+    nombreCsv: `anuncios-${estado.cliente}-${r.semana.lunes}`,
+    cargar: local(ads, colsAds, ['nombre', 'creativo', 'campana']),
+    abrir: (f) => abrirFicha('anuncio', f.ad_id),
+  });
 }
 
-/* --- Web (el panel de visitantes de siempre) ------------------------------------------ */
-
-function vistaWeb() {
-  vista.innerHTML = '<iframe class="web" src="/admin/panel/?embed=1" title="Panel de visitantes de la web"></iframe>';
-}
+const RANK: Record<string, [string, string]> = {
+  ABOVE_AVERAGE: ['Arriba del promedio', 'bien'],
+  AVERAGE: ['Promedio', ''],
+  BELOW_AVERAGE_35: ['Abajo (35 % peor)', 'mal'],
+  BELOW_AVERAGE_20: ['Abajo (20 % peor)', 'mal'],
+  BELOW_AVERAGE_10: ['Abajo (10 % peor)', 'mal'],
+};
+const rank = (v: string | null) => {
+  if (!v || v === 'UNKNOWN') return '—';
+  const [t, c] = RANK[v] || [v, ''];
+  return `<span class="delta ${c ? `delta--${c}` : ''}">${esc(t)}</span>`;
+};
 
 /* --- CRM -------------------------------------------------------------------------- */
 
@@ -485,40 +840,68 @@ const canalesDe = (ids: string[]) => {
   return [...t].map((x) => `<span class="canal canal--${x}">${n[x]}</span>`).join('');
 };
 const temp = (t: string | null) => (t ? `<span class="temp temp--${t}">${{ caliente: 'Caliente', tibio: 'Tibio', frio: 'Frío' }[t] || t}</span>` : '');
+const ASIS: Record<string, string> = { asistio: 'Vino', no_vino: 'No vino' };
+function citaCelda(c: any) {
+  if (!c?.inicio) return '—';
+  const pasada = c.inicio < utc(new Date());
+  const marca = c.asistencia
+    ? `<span class="asis asis--${c.asistencia}">${ASIS[c.asistencia]}</span>`
+    : pasada && c.estado !== 'cancelada'
+      ? '<span class="asis asis--falta">Sin marcar</span>'
+      : c.estado === 'cancelada'
+        ? '<span class="asis">Cancelada</span>'
+        : '';
+  return `${fecha(c.inicio, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} ${marca}`;
+}
+const RESULTADO: Record<string, string> = { cerro: 'Cerró', no_cerro: 'No cerró', en_proceso: 'En proceso' };
 
-async function vistaCrm() {
+async function vistaCrm(g: number) {
   const f = estado.crm;
-  const r = await api('crm', { cliente: estado.cliente, q: f.q, estado: f.estado, canal: f.canal, temp: f.temp });
+  const r = await leer('crm', {
+    cliente: estado.cliente, q: f.q, estado: f.estado, canal: f.canal, temp: f.temp, resultado: f.resultado, asistencia: f.asistencia, orden: f.orden, offset: String(f.offset || 0),
+  });
   const conteo = new Map<string, number>(r.conteo.map((x: any) => [x.estado, x.n]));
   const totalTodos = [...conteo.values()].reduce((s, n) => s + n, 0);
-  vista.innerHTML = `
+  const sel = (attr: string, valor: string, opciones: [string, string][], etiqueta: string) =>
+    `<select ${attr} aria-label="${etiqueta}">${opciones.map(([v, t]) => `<option value="${v}" ${valor === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+  const mV = (slug: string) => monedaVentas(slug);
+  const ok = pintar(
+    g,
+    `
   <div class="crm-barra">
     <div class="chips">${[['', 'Todos', totalTodos], ...Object.entries(ESTADOS).map(([k, v]) => [k, v, conteo.get(k) || 0])]
       .filter(([k, , n]) => !k || n)
       .map(([k, v, n]) => `<button type="button" data-crm-estado="${k}" aria-pressed="${f.estado === k}">${esc(v)} <span>${num(n)}</span></button>`)
       .join('')}</div>
     <div class="filtros">
-      <select data-crm-canal aria-label="Canal"><option value="">Todos los canales</option><option value="wa">WhatsApp</option><option value="ig">Instagram</option><option value="web">Web</option></select>
-      <select data-crm-temp aria-label="Temperatura"><option value="">Cualquier temperatura</option><option value="caliente">Calientes</option><option value="tibio">Tibios</option><option value="frio">Fríos</option></select>
+      ${sel('data-crm="canal"', f.canal, [['', 'Todos los canales'], ['wa', 'WhatsApp'], ['ig', 'Instagram'], ['web', 'Web']], 'Canal')}
+      ${sel('data-crm="temp"', f.temp, [['', 'Cualquier temperatura'], ['caliente', 'Calientes'], ['tibio', 'Tibios'], ['frio', 'Fríos']], 'Temperatura')}
+      ${sel('data-crm="asistencia"', f.asistencia, [['', 'Cualquier asistencia'], ['vino', 'Vinieron'], ['no_vino', 'No vinieron'], ['sin_marcar', 'Citas sin marcar']], 'Asistencia')}
+      ${sel('data-crm="resultado"', f.resultado, [['', 'Cualquier resultado'], ['cerro', 'Cerraron'], ['no_cerro', 'No cerraron'], ['en_proceso', 'En proceso'], ['sin', 'Sin resultado']], 'Resultado')}
+      ${sel('data-crm="orden"', f.orden, [['', 'Última actividad'], ['cita', 'Fecha de la cita'], ['monto', 'Monto cerrado'], ['creado', 'Más nuevos']], 'Orden')}
+      ${estado.cliente !== 'all' ? '<button type="button" class="boton" data-tratamientos>Tratamientos</button>' : ''}
       ${r.sugerencias ? `<button type="button" class="boton-aviso" data-sugerencias>${num(r.sugerencias)} posibles duplicados</button>` : ''}
     </div>
   </div>
   <article class="card">
-    <header class="card__head"><div><h2>${num(r.total)} personas</h2><p>Una fila por persona, con todos sus canales unidos</p></div></header>
-    ${r.personas.length ? `<div class="tabla"><table class="tabla-crm"><thead><tr><th>Persona</th>${estado.cliente === 'all' ? '<th>Cliente</th>' : ''}<th>Canales</th><th>Estado</th><th>Anuncio</th><th class="n">Última actividad</th></tr></thead><tbody>${r.personas
+    <header class="card__head"><div><h2>${num(r.total)} personas</h2><p>Tocá una persona para marcar si vino a la cita y cargar qué tratamiento cerró</p></div>
+      ${r.total > 100 ? `<span class="tt__pager"><button type="button" data-crm-pag="-1" ${f.offset ? '' : 'disabled'}>‹</button> ${num(f.offset + 1)}–${num(Math.min(r.total, f.offset + 100))} <button type="button" data-crm-pag="1" ${f.offset + 100 >= r.total ? 'disabled' : ''}>›</button></span>` : ''}</header>
+    ${r.personas.length ? `<div class="tabla"><table class="tabla-crm"><thead><tr><th>Persona</th>${estado.cliente === 'all' ? '<th>Cliente</th>' : ''}<th>Canales</th><th>Estado</th><th>Cita</th><th>Resultado</th><th>Anuncio</th><th class="n">Última actividad</th></tr></thead><tbody>${r.personas
       .map(
         (p: any) => `<tr data-persona="${p.id}"><td><b>${esc(p.nombre || 'Sin nombre')}</b> ${temp(p.temperatura)}${p.nota ? '<span class="tag">Nota</span>' : ''}</td>
         ${estado.cliente === 'all' ? `<td>${esc(nombreCliente(p.cliente))}</td>` : ''}
         <td>${canalesDe(p.ids)}</td><td><span class="estado estado--${p.estado}">${esc(ESTADOS[p.estado] || p.estado)}</span>${p.manual ? ' <small>(a mano)</small>' : ''}</td>
+        <td>${citaCelda(p.cita)}</td>
+        <td class="texto">${p.cierres ? `<b>${esc(p.tratamientos || '')}</b>${p.monto ? ` · ${plata(p.monto, mV(p.cliente))}` : ''}` : p.resultado ? `<span class="sutil">${esc(RESULTADO[p.resultado])}</span>` : '—'}</td>
         <td class="texto">${esc(p.anuncio || '—')}</td><td class="n">${hace(p.ultima_actividad)}</td></tr>`
       )
       .join('')}</tbody></table></div>` : '<p class="vacio">No hay personas con esos filtros.</p>'}
-  </article>`;
-  $<HTMLSelectElement>('[data-crm-canal]').value = f.canal;
-  $<HTMLSelectElement>('[data-crm-temp]').value = f.temp;
+  </article>`
+  );
+  if (ok) $<HTMLInputElement>('[data-buscar]').value = f.q;
 }
 
-/* --- Ficha de una persona (hoja) ------------------------------------------------------ */
+/* --- Panel lateral: persona ------------------------------------------------------------ */
 
 const EVENTOS: Record<string, (d: any) => string> = {
   primer_mensaje: (d) => `Escribió por primera vez${d.anuncio ? ' desde un anuncio' : ''}${d.origen ? ` (${d.origen})` : ''}`,
@@ -542,11 +925,35 @@ const EVENTOS: Record<string, (d: any) => string> = {
   recurso_registro: () => 'Se registró en el recurso',
   recurso_generar: (d) => `Generó en el recurso${d.tipo ? ` (${d.tipo})` : ''}`,
 };
+const MOTIVOS: Record<string, string> = {
+  precio: 'Precio',
+  lo_piensa: 'Lo está pensando',
+  miedo: 'Miedo o dudas',
+  otro_lugar: 'Se fue a otro lugar',
+  no_califica: 'No es candidato/a',
+  otro: 'Otro',
+};
 
-async function abrirPersona(id: number) {
+function abrirHoja(ficha = '') {
+  hoja.dataset.abierta = ficha;
   hojaCuerpo.innerHTML = '<div class="cargando">Cargando…</div>';
   if (!hoja.open) hoja.showModal();
-  const r = await api('persona', { id: String(id) });
+  hoja.scrollTop = 0;
+  escribirHash(ficha ? { f: ficha } : {});
+}
+
+let personaAbierta = 0;
+async function abrirPersona(id: number) {
+  personaAbierta = id;
+  abrirHoja();
+  let r: any;
+  try {
+    r = await api('persona', { id: String(id) });
+  } catch (e: any) {
+    if (e?.message !== 'clave') hojaCuerpo.innerHTML = `<p class="error">No se pudo abrir la ficha (${esc(e?.message)}). <button type="button" data-persona="${id}">Reintentar</button></p>`;
+    return;
+  }
+  if (personaAbierta !== id) return;
   if (r.error) {
     hojaCuerpo.innerHTML = `<p class="error">${esc(r.error)}</p>`;
     return;
@@ -570,13 +977,13 @@ async function abrirPersona(id: number) {
     .filter((b: any) => b.conversacion_id && cfg.chatwoot)
     .map((b: any) => `<a class="boton" href="https://chat.gravity-studios.com/app/accounts/${cfg.chatwoot}/conversations/${b.conversacion_id}" target="_blank" rel="noopener">Abrir en Chatwoot (${b.canal === 'ig' ? 'IG' : 'WA'})</a>`)
     .join('');
-  const clarity = r.visitantes.length ? `<a class="boton" href="https://clarity.microsoft.com/projects/view/yzain7fn0c/impressions" target="_blank" rel="noopener">Grabaciones en Clarity</a>` : '';
+  const clarity = r.visitantes.length && !acceso.cliente ? `<a class="boton" href="https://clarity.microsoft.com/projects/view/yzain7fn0c/impressions" target="_blank" rel="noopener">Grabaciones en Clarity</a>` : '';
   const bots = r.bot
     .map((b: any) => {
       const datos = Object.entries(b.datos || {}).filter(([, v]) => v && String(v).length);
       return `<div class="bloque"><h4>${b.canal === 'ig' ? 'Instagram' : 'WhatsApp'} · fase ${esc(r.fases[b.fase] || b.fase_txt || b.fase)}</h4>
         <p>${b.etiquetas.map((e: string) => `<span class="tag">${esc(e)}</span>`).join('') || '<span class="sutil">Sin etiquetas</span>'}</p>
-        ${b.anuncio_texto ? `<p class="sutil">Llegó por un anuncio: "${esc(String(b.anuncio_texto).slice(0, 80))}"</p>` : ''}
+        ${b.anuncio_texto ? `<p class="sutil">Llegó por un anuncio${b.anuncio_id ? ` (<a href="#" data-ficha="anuncio:${esc(b.anuncio_id)}">ver anuncio</a>)` : ''}: "${esc(String(b.anuncio_texto).slice(0, 80))}"</p>` : ''}
         ${datos.length ? `<dl class="respuestas">${datos.map(([k, v]) => `<div><dt>${esc(k.replace(/_/g, ' '))}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>` : ''}
       </div>`;
     })
@@ -591,17 +998,46 @@ async function abrirPersona(id: number) {
       </div>`;
     })
     .join('');
+
+  // Citas con Vino / No vino / Sin marcar.
+  const ahora = utc(new Date(Date.now() + 12 * 36e5));
   const citas = r.citas.length
-    ? `<div class="bloque"><h4>Citas</h4><ul class="citas">${r.citas
-        .map((c: any) => `<li><b>${fecha(c.inicio, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</b> · ${esc(c.estado)}${c.no_show ? ' · no vino' : ''}${c.sede ? ` · ${esc(c.sede)}` : ''}${c.origen === 'calendly' ? ' · Calendly' : ''}</li>`)
-        .join('')}</ul></div>`
+    ? `<div class="bloque bloque--citas"><h4>Citas</h4><ul class="citas-lista">${r.citas
+        .map((c: any) => {
+          const marcable = c.inicio && c.inicio <= ahora;
+          const boton = (v: string, t: string) =>
+            `<button type="button" data-asistencia="${v}" data-cita="${esc(c.id)}" data-cita-cliente="${esc(c.cliente)}" aria-pressed="${(c.asistencia || '') === v}">${t}</button>`;
+          return `<li><div><b>${fecha(c.inicio, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</b>
+              <span class="sutil">${esc(c.estado || '')}${!c.asistencia && c.no_show ? ' · el bot la marcó como no vino' : ''}${c.sede ? ` · ${esc(c.sede)}` : ''}${c.origen === 'calendly' ? ' · Calendly' : ''}</span>
+              ${c.asistencia_por ? `<small class="sutil">Marcó ${esc(c.asistencia_por)} ${hace(c.asistencia_at)}</small>` : ''}</div>
+            ${marcable ? `<div class="seg seg--mini" role="group" aria-label="Asistencia">${boton('asistio', 'Vino')}${boton('no_vino', 'No vino')}${boton('', 'Sin marcar')}</div>` : '<span class="sutil">Todavía no pasó</span>'}</li>`;
+        })
+        .join('')}</ul>${
+        !acceso.cliente && ['caro', 'guille'].includes(p.cliente) ? '<p class="sutil nota-bot">Si marcás "No vino" en una cita del bot, el bot le escribe para reprogramar (si la cita fue hace 3 días o menos).</p>' : ''
+      }</div>`
     : '';
+
+  // Resultado: cierres con tratamiento y monto.
+  const moneda = r.moneda_ventas || monedaVentas(p.cliente);
+  const lista = r.cierres
+    .map(
+      (z: any) => `<li class="cierre cierre--${z.resultado}"><div><b>${[
+        esc(RESULTADO[z.resultado]),
+        z.tratamiento ? esc(z.tratamiento) : '',
+        z.monto != null ? plata(z.monto, z.moneda || moneda) : '',
+        z.motivo ? esc(MOTIVOS[z.motivo] || z.motivo) : '',
+      ].filter(Boolean).join(' · ')}</b>
+        <small class="sutil">${z.fecha ? fecha(z.fecha, { day: 'numeric', month: 'short', year: 'numeric' }) : ''}${z.creado_por ? ` · cargó ${esc(z.creado_por)}` : ''}${z.nota ? ` · ${esc(z.nota)}` : ''}</small></div>
+        <span><button type="button" data-editar-cierre="${z.id}">Editar</button><button type="button" data-borrar-cierre="${z.id}">Borrar</button></span></li>`
+    )
+    .join('');
+  const resultado = `<div class="bloque bloque--resultado"><h4>Resultado</h4>
+    ${lista ? `<ul class="cierres">${lista}</ul>` : '<p class="sutil">Todavía no se cargó si cerró.</p>'}
+    ${formCierre(p.id, r.tratamientos, moneda, null)}</div>`;
+
   const linea = r.linea
     .map((e: any) => {
-      const t =
-        e.tipo === 'fase' && r.fases[e.dato?.a]
-          ? `Pasó a la fase "${r.fases[e.dato.a]}"`
-          : EVENTOS[e.tipo]?.(e.dato) || e.tipo.replace(/_/g, ' ');
+      const t = e.tipo === 'fase' && r.fases[e.dato?.a] ? `Pasó a la fase "${r.fases[e.dato.a]}"` : EVENTOS[e.tipo]?.(e.dato) || e.tipo.replace(/_/g, ' ');
       return `<li><time>${fecha(e.at)}</time><span class="fuente fuente--${e.fuente}">${esc(e.fuente)}</span><span>${esc(t)}</span></li>`;
     })
     .join('');
@@ -625,20 +1061,52 @@ async function abrirPersona(id: number) {
     </header>
     <div class="acciones">${chatwoot}${clarity}</div>
     ${sug ? `<ul class="sugerencias">${sug}</ul>` : ''}
+    ${citas}${resultado}
     <div class="ficha">
-      <div>${bots}${citas}${web}
+      <div>${bots}${web}
         <div class="bloque"><h4>Nota del equipo</h4><textarea data-nota="${p.id}" rows="3" placeholder="Lo que haga falta recordar de esta persona">${esc(p.nota || '')}</textarea>
           <button type="button" data-guardar-nota="${p.id}">Guardar nota</button></div>
         ${unidas ? `<div class="bloque"><h4>Perfiles unidos</h4><ul class="unidas">${unidas}</ul></div>` : ''}
       </div>
       <div class="bloque"><h4>Qué hizo</h4>${linea ? `<ol class="linea">${linea}</ol>` : '<p class="vacio">Sin actividad registrada.</p>'}</div>
     </div>`;
+  (hojaCuerpo as any)._cierres = r.cierres;
+  (hojaCuerpo as any)._tratamientos = r.tratamientos;
+  (hojaCuerpo as any)._moneda = moneda;
+}
+
+/** Formulario de resultado: Cerró (tratamiento, monto, fecha) / No cerró (motivo) / En proceso. */
+function formCierre(pid: number, tratamientos: string[], moneda: string, z: any) {
+  const res = z?.resultado || 'cerro';
+  const enLista = z?.tratamiento && tratamientos.includes(z.tratamiento);
+  const hoy = new Date(Date.now() - 3 * 36e5).toISOString().slice(0, 10);
+  const radio = (v: string, t: string) => `<label><input type="radio" name="resultado" value="${v}" ${res === v ? 'checked' : ''}><span>${t}</span></label>`;
+  return `<form class="form-cierre" data-cierre="${pid}" data-res="${res}" data-otro="${!!(z?.tratamiento && !enLista)}" ${z ? `data-id="${z.id}"` : ''}>
+    ${z ? '<p class="sutil">Editando un resultado cargado</p>' : `<p class="sutil">${tratamientos.length ? 'Cargá el resultado (se pueden cargar varios tratamientos)' : ''}</p>`}
+    <div class="seg seg--mini seg--resultado" role="radiogroup" aria-label="Resultado">${radio('cerro', 'Cerró')}${radio('no_cerro', 'No cerró')}${radio('en_proceso', 'En proceso')}</div>
+    <div class="form-cierre__campos">
+      <label class="solo-cerro solo-proceso">Tratamiento
+        <select name="tratamiento"><option value="">Elegir…</option>${tratamientos.map((t) => `<option ${z?.tratamiento === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+        <option value="__otro" ${z?.tratamiento && !enLista ? 'selected' : ''}>Otro (escribir)</option></select></label>
+      <label class="solo-otro">Cuál<input name="otro" maxlength="120" value="${esc(z?.tratamiento && !enLista ? z.tratamiento : '')}" placeholder="Nombre del tratamiento"></label>
+      <label class="solo-cerro solo-proceso">Monto (${esc(moneda)})<input name="monto" type="number" min="0" step="any" inputmode="decimal" value="${z?.monto ?? ''}" placeholder="0"></label>
+      <label>Fecha<input name="fecha" type="date" value="${esc(z?.fecha || hoy)}"></label>
+      <label class="solo-no">Motivo<select name="motivo"><option value="">Elegir…</option>${Object.entries(MOTIVOS)
+        .map(([k, v]) => `<option value="${k}" ${z?.motivo === k ? 'selected' : ''}>${esc(v)}</option>`)
+        .join('')}</select></label>
+      <label class="form-cierre__nota">Nota<input name="nota" maxlength="500" value="${esc(z?.nota || '')}" placeholder="Opcional"></label>
+    </div>
+    <div class="form-cierre__acciones"><button type="submit" class="primario">${z ? 'Guardar cambios' : 'Guardar resultado'}</button>${z ? '<button type="button" data-cancelar-cierre>Cancelar</button>' : ''}</div>
+  </form>`;
 }
 
 async function abrirSugerencias() {
-  hojaCuerpo.innerHTML = '<div class="cargando">Cargando…</div>';
-  if (!hoja.open) hoja.showModal();
-  const r = await api('sugerencias', { cliente: estado.cliente });
+  abrirHoja();
+  const r = await api('sugerencias', { cliente: estado.cliente }).catch(() => null);
+  if (!r) {
+    hojaCuerpo.innerHTML = '<p class="error">No se pudieron leer los duplicados.</p>';
+    return;
+  }
   hojaCuerpo.innerHTML = `<header class="ficha__head"><div><h2>Posibles duplicados</h2><p class="sutil">Perfiles de Instagram y WhatsApp con nombres parecidos. Unirlos junta todo en una sola persona; se puede deshacer.</p></div></header>
     ${r.sugerencias.length ? `<ul class="sugerencias sugerencias--lista">${r.sugerencias
       .map(
@@ -649,24 +1117,230 @@ async function abrirSugerencias() {
       .join('')}</ul>` : '<p class="vacio">No hay duplicados pendientes.</p>'}`;
 }
 
+function abrirTratamientos() {
+  const c = clienteActual();
+  if (!c) return;
+  abrirHoja();
+  hojaCuerpo.innerHTML = `<header class="ficha__head"><div><p class="sutil">${esc(c.nombre)}</p><h2>Tratamientos</h2>
+    <p class="sutil">La lista que aparece al cargar un cierre en el CRM. Uno por renglón. "Otro" deja escribir uno que no esté.</p></div></header>
+    <form class="bloque" data-form-tratamientos="${c.slug}"><textarea name="lista" rows="14">${esc((c.config.tratamientos || []).join('\n'))}</textarea>
+    <button type="submit" class="primario">Guardar lista</button></form>`;
+}
+
+/* --- Panel lateral: ficha de un creativo ------------------------------------------------- */
+
+let fichaAbierta = '';
+async function abrirFicha(tipo: string, id: string) {
+  if (!['publicacion', 'anuncio', 'creativo'].includes(tipo) || !id) return;
+  const clave = `${tipo}:${id}`;
+  fichaAbierta = clave;
+  abrirHoja(clave);
+  let r: any;
+  try {
+    r = await leer('ficha', { tipo, id });
+  } catch (e: any) {
+    if (e?.message !== 'clave' && fichaAbierta === clave)
+      hojaCuerpo.innerHTML = `<p class="error">No se pudo abrir la ficha (${esc(e?.message)}). <button type="button" data-ficha="${esc(clave)}">Reintentar</button></p>`;
+    return;
+  }
+  if (fichaAbierta !== clave) return;
+  if (r.error) {
+    hojaCuerpo.innerHTML = `<p class="error">${esc(r.error)}</p>`;
+    return;
+  }
+  hojaCuerpo.innerHTML = htmlFicha(r);
+}
+
+function htmlFicha(r: any) {
+  const p = r.publicaciones.find((x: any) => x.plataforma === 'instagram') || r.publicaciones[0];
+  const a0 = r.anuncios[0];
+  const mA = r.anuncios.find((a: any) => a.moneda)?.moneda || monedaAds(r.cliente);
+  const mV = r.embudo.moneda_ventas || monedaVentas(r.cliente);
+  const med = r.comparacion?.mediana || {};
+  const titulo = r.creativo?.titulo || (p ? (p.texto || '').split('\n')[0].slice(0, 90) : a0?.nombre) || 'Creativo';
+  const tags = [
+    r.tipo === 'creativo' ? 'Creativo' : r.tipo === 'anuncio' ? 'Anuncio' : 'Publicación',
+    p ? tipoPub(p) : null,
+    p?.fecha ? fecha(p.fecha, { day: 'numeric', month: 'short', year: 'numeric' }) : null,
+  ].filter(Boolean);
+  const links = [
+    p?.link ? `<a class="boton" href="${esc(p.link)}" target="_blank" rel="noopener">Ver en Instagram</a>` : '',
+    r.creativo?.url ? `<a class="boton" href="${esc(r.creativo.url)}" target="_blank" rel="noopener">Notion</a>` : '',
+    a0?.permalink && !p ? `<a class="boton" href="${esc(a0.permalink)}" target="_blank" rel="noopener">Ver el anuncio</a>` : '',
+  ].join('');
+
+  // KPIs de la publicación contra la mediana de la cuenta.
+  const kp = p
+    ? `<div class="kpis kpis--ficha">
+      ${tarjeta('Vistas', num(p.vistas), vsMediana(p.vistas, med.vistas), undefined, `${num(p.vistas_7d)} a 7 días ${vsMediana(p.vistas_7d, med.vistas_7d)}`)}
+      ${tarjeta('Se van en 3 s', pct100(p.skip_rate, 0), vsMediana(p.skip_rate, med.skip_rate, true), undefined, 'De cada 100 vistas, cuántas se van antes de los 3 s')}
+      ${tarjeta('% del video visto', pct100(p.ret_pct, 0), vsMediana(p.ret_pct, med.ret_pct), undefined, `${segundos(p.ret_ms != null ? p.ret_ms / 1000 : null)} de ${segundos(p.duracion_s)} en promedio`)}
+      ${tarjeta('Interacción', pct100(p.tasa_interaccion, 1), vsMediana(p.tasa_interaccion, med.tasa_interaccion), undefined, `${num(p.guardados)} guardados · ${num(p.compartidos)} compartidos · ${num(p.comentarios)} comentarios`)}
+    </div>
+    <dl class="datos datos--ficha">
+      ${[
+        ['Alcance', num(p.alcance), vsMediana(p.alcance, med.alcance)],
+        ['Likes', num(p.likes), vsMediana(p.likes, med.likes)],
+        ['Guardados', num(p.guardados), vsMediana(p.guardados, med.guardados)],
+        ['Compartidos', num(p.compartidos), vsMediana(p.compartidos, med.compartidos)],
+        ['Seguidores ganados', num(p.follows), vsMediana(p.follows, med.follows)],
+        ['Visitas al perfil', num(p.visitas_perfil), ''],
+        ['Comentarios al bot', num(p.comentarios_bot), ''],
+        ['Duración', segundos(p.duracion_s), ''],
+      ]
+        .map(([t, v, d]) => `<div><dt>${t}</dt><dd>${v} ${d}</dd></div>`)
+        .join('')}
+    </dl>
+    <p class="sutil">Comparado con la mediana de ${num(r.comparacion?.base)} publicaciones del mismo tipo de los 90 días anteriores de la cuenta.</p>`
+    : '';
+
+  // Embudo completo, de la impresión al cierre.
+  const e = r.embudo;
+  const pasos = [
+    e.impresiones ? { nombre: 'Impresiones (anuncios)', n: e.impresiones } : null,
+    e.plays3s ? { nombre: 'Vieron 3 s', n: e.plays3s } : null,
+    e.p25 ? { nombre: 'Vieron 25 %', n: e.p25 } : null,
+    e.p50 ? { nombre: 'Vieron 50 %', n: e.p50 } : null,
+    e.p75 ? { nombre: 'Vieron 75 %', n: e.p75 } : null,
+    e.p100 ? { nombre: 'Vieron 100 %', n: e.p100 } : null,
+    e.clics ? { nombre: 'Clics', n: e.clics } : null,
+  ].filter(Boolean) as { nombre: string; n: number }[];
+  const pasosCrm = [
+    { nombre: 'Llegaron al bot', n: e.personas },
+    { nombre: 'Calificaron', n: e.calificados },
+    { nombre: 'Agendaron', n: e.agendados },
+    { nombre: 'Vinieron', n: e.asistieron },
+    { nombre: 'Cerraron', n: e.cierres },
+  ];
+  const plataEmbudo = `<dl class="datos">
+    <div><dt>Gasto en anuncios</dt><dd>${plata(e.gasto || null, mA)}</dd></div>
+    <div><dt>Ingresos de los que llegaron</dt><dd>${plata(e.ingresos || null, mV)}</dd></div>
+    <div><dt>Costo por cierre</dt><dd>${plata(e.costo_cierre, mA)}</dd></div>
+    <div><dt>ROAS</dt><dd>${e.roas != null ? `${num(e.roas, 1)}×` : '—'}</dd></div>
+  </dl>${e.moneda_ads && e.moneda_ventas && e.moneda_ads !== e.moneda_ventas ? `<p class="sutil">Los anuncios están en ${esc(e.moneda_ads)} y las ventas en ${esc(e.moneda_ventas)}: no se calcula el retorno.</p>` : ''}`;
+
+  // Retención: curva del anuncio (segundo a segundo) o, si no hay, lo que da Instagram del orgánico.
+  const cu = r.curva;
+  let retencion = '';
+  if (cu?.puntos?.length) {
+    retencion = curvaRetencion(cu.puntos, cu.tramos, { duracion: cu.duracion_s, medio: cu.tiempo_medio_s, nombre: 'Siguen mirando (anuncio)' });
+  } else if (cu && cu.plays3s && cu.duracion_s) {
+    const d = cu.duracion_s;
+    const base = cu.plays3s;
+    retencion = curvaRetencion(
+      [100, cu.p25 / base * 100, cu.p50 / base * 100, cu.p75 / base * 100, cu.p95 / base * 100, cu.p100 / base * 100],
+      [3, d * 0.25, d * 0.5, d * 0.75, d * 0.95, d],
+      { duracion: d, medio: cu.tiempo_medio_s, nombre: 'Siguen mirando (desde los 3 s, por cuartos del video)' }
+    );
+  }
+  const organico = p && (p.skip_rate != null || p.ret_pct != null)
+    ? `<div class="retencion-organica">
+        <div>${anillo(100 - (p.skip_rate ?? 0), 100, 'pasan los primeros 3 s')}</div>
+        <div>${anillo(p.ret_pct ?? 0, 100, 'del video se ve en promedio')}</div>
+        <p class="sutil">Instagram no da la curva segundo a segundo del orgánico: da cuántos se van en los primeros 3 s y el tiempo medio visto. ${
+          cu?.puntos?.length ? 'La curva de arriba es la del mismo video como anuncio.' : 'Si el video corre como anuncio, acá aparece su curva completa.'
+        }</p>
+      </div>`
+    : '';
+
+  // Crecimiento de vistas contra la mediana de la cuenta.
+  const serie = (r.serie || []).filter((x: any) => x.id === p?.id);
+  const crecimiento = p
+    ? lineas(
+        [
+          { nombre: 'Esta publicación', puntos: serie.map((x: any) => ({ x: (x.edad_h || 0) / 24, y: x.vistas })) },
+          {
+            nombre: 'Mediana de la cuenta',
+            puntos: [
+              { x: 1, y: med.vistas_1d },
+              { x: 3, y: med.vistas_3d },
+              { x: 7, y: med.vistas_7d },
+              { x: 30, y: med.vistas_30d },
+            ].filter((q) => q.y != null && q.x <= Math.max(7, ...serie.map((s: any) => (s.edad_h || 0) / 24))),
+          },
+        ],
+        { x: (v) => `día ${num(v, v < 3 ? 1 : 0)}`, vacio: 'Se arma con las mediciones de cada día (empezó el 07/12/2026).' }
+      )
+    : '';
+
+  const ads = r.anuncios.length
+    ? `<div class="tabla"><table><thead><tr><th>Anuncio</th><th class="n">Gasto</th><th class="n">CPR</th><th class="n">Hook</th><th class="n">Hold</th><th class="n">CTR</th><th class="n">CPM</th>
+        <th class="n">Conv.</th><th class="n">Agend.</th><th>Calidad</th></tr></thead><tbody>${r.anuncios
+        .map(
+          (a: any) => `<tr data-ficha="anuncio:${esc(a.ad_id)}"><td class="texto">${esc(a.nombre || a.ad_id)}${a.estado ? ` <span class="tag">${esc(String(a.estado).toLowerCase())}</span>` : ''}
+            <small class="sutil">${a.desde ? `${diaCorto(a.desde)} – ${diaCorto(a.hasta)}` : ''}</small></td>
+          <td class="n">${plata(a.gasto, a.moneda || mA)}</td><td class="n">${plata(a.cpr, a.moneda || mA)}</td><td class="n">${pct(a.hook)}</td><td class="n">${pct(a.hold)}</td>
+          <td class="n">${pct(a.ctr, 2)}</td><td class="n">${plata(a.cpm, a.moneda || mA)}</td><td class="n">${num(a.conversaciones)}</td><td class="n">${num(a.agendados)}</td>
+          <td>${rank(a.rank_calidad)}</td></tr>`
+        )
+        .join('')}</tbody></table></div>`
+    : '<p class="vacio">Este creativo no corrió como anuncio (o Meta todavía no lo informó).</p>';
+  const dias = r.ads_dias.length > 1
+    ? barrasYLinea(r.ads_dias.map((d: any) => ({ etiqueta: diaCorto(d.fecha), barra: Math.round(d.gasto || 0), linea: d.resultados || 0 })), { barra: `Gasto (${mA})`, linea: 'Resultados' })
+    : '';
+  const palabras = r.palabras.length
+    ? `<div class="tabla"><table><thead><tr><th>Palabra</th><th class="n">Personas</th><th class="n">Calificados</th><th class="n">Agendaron</th></tr></thead><tbody>${r.palabras
+        .map((w: any) => `<tr><td><b>${esc(w.palabra || '—')}</b></td><td class="n">${num(w.personas)}</td><td class="n">${num(w.calificados)}</td><td class="n">${num(w.agendados)}</td></tr>`)
+        .join('')}</tbody></table></div>`
+    : '';
+  const personas = r.personas.length
+    ? `<ul class="personas-ficha">${r.personas
+        .map(
+          (x: any) => `<li data-persona="${x.id}"><b>${esc(x.nombre || 'Sin nombre')}</b> <span class="estado estado--${x.estado}">${esc(ESTADOS[x.estado] || x.estado)}</span>
+          ${x.tratamientos ? `<span class="sutil">${esc(x.tratamientos)}${x.monto ? ` · ${plata(x.monto, mV)}` : ''}</span>` : ''}</li>`
+        )
+        .join('')}</ul>`
+    : '<p class="vacio">Todavía nadie llegó al bot por este creativo.</p>';
+  const otrasPubs = r.publicaciones.length > 1
+    ? `<ul class="personas-ficha">${r.publicaciones
+        .map((x: any) => `<li data-ficha="publicacion:${esc(x.id)}"><b>${fecha(x.fecha, { day: 'numeric', month: 'short' })}</b> ${esc((x.texto || '').slice(0, 60))} <span class="sutil">${num(x.vistas)} vistas · ${pct100(x.skip_rate, 0)} se van en 3 s</span></li>`)
+        .join('')}</ul>`
+    : '';
+  const trials = r.trials.length
+    ? barrasH(r.trials.map((t: any) => ({ nombre: (t.ganadora ? '★ ' : '') + (t.titulo || '').replace(/·.*$/, '').trim(), n: t.vistas || 0 })))
+    : '';
+
+  return `
+    <header class="ficha__head">
+      <div><p class="sutil">${esc(nombreCliente(r.cliente))} · ${tags.map((t) => esc(t)).join(' · ')}</p><h2>${esc(titulo)}</h2>
+        ${p?.texto && r.creativo ? `<p class="sutil">${esc(p.texto.slice(0, 160))}</p>` : ''}</div>
+    </header>
+    <div class="acciones">${links}</div>
+    ${kp}
+    <section class="bloque"><h4>Dónde se va la gente</h4>${retencion || (organico ? '' : '<p class="vacio">Todavía no hay datos de retención para este video.</p>')}${organico}</section>
+    <section class="bloque"><h4>De la vista al cierre</h4><div class="grid grid--2 grid--ficha"><div>${pasos.length ? embudo(pasos) : '<p class="vacio">No corrió como anuncio.</p>'}</div><div>${embudo(pasosCrm.filter((x, i) => i === 0 || x.n || pasosCrm[0].n))}</div></div>${plataEmbudo}</section>
+    ${p ? `<section class="bloque"><h4>Crecimiento de vistas</h4>${crecimiento}</section>` : ''}
+    <section class="bloque"><h4>Anuncios que lo usan</h4>${ads}${dias ? `<h4 class="sub">Gasto y resultados por día</h4>${dias}` : ''}</section>
+    ${otrasPubs ? `<section class="bloque"><h4>Publicaciones de este creativo</h4>${otrasPubs}</section>` : ''}
+    <div class="grid grid--2 grid--ficha">
+      <section class="bloque"><h4>Quiénes llegaron por este creativo</h4>${personas}</section>
+      <section class="bloque">${palabras ? `<h4>Palabras comentadas</h4>${palabras}` : ''}${trials ? `<h4 class="sub">Trials</h4>${trials}` : ''}${!palabras && !trials ? '<p class="vacio">Sin comentarios al bot ni trials.</p>' : ''}</section>
+    </div>`;
+}
+
 /* --- Eventos -------------------------------------------------------------------------- */
 
 root.addEventListener('click', async (e) => {
   const t = e.target as HTMLElement;
-  const filaCreativo = t.closest<HTMLElement>('tr.fila-creativo');
-  if (filaCreativo && !t.closest('a')) {
-    const fila = vista.querySelector<HTMLElement>(`[data-anuncios="${filaCreativo.dataset.abrir}"]`);
-    if (fila) {
-      fila.hidden = !fila.hidden;
-      filaCreativo.querySelector('.expandir')?.setAttribute('aria-expanded', String(!fila.hidden));
-    }
-    return;
+  const fichaEl = t.closest<HTMLElement>('[data-ficha]');
+  if (fichaEl && !t.closest('a[href^="http"]')) {
+    e.preventDefault();
+    const [tipo, ...id] = fichaEl.dataset.ficha!.split(':');
+    return abrirFicha(tipo, id.join(':'));
+  }
+  const irCrm = t.closest<HTMLElement>('[data-ir-crm]');
+  if (irCrm) {
+    e.preventDefault();
+    estado.tab = 'crm';
+    estado.crm = { ...CRM_VACIO, asistencia: irCrm.dataset.irCrm || '' };
+    return render();
   }
   const b = t.closest<HTMLElement>('button, [data-persona], [data-ir]');
-  if (!b) return;
+  if (!b || b.closest('.tt__barra, .tt__pie, thead')) return;
   if (b.dataset.cliente) {
     estado.cliente = b.dataset.cliente;
     estado.semana = '';
+    estado.crm = { ...CRM_VACIO };
     return render();
   }
   if (b.dataset.tab) {
@@ -682,6 +1356,10 @@ root.addEventListener('click', async (e) => {
     estado.tab = 'resumen';
     return render();
   }
+  if (b.matches('[data-reintentar]')) {
+    olvidar();
+    return render();
+  }
   if (b.dataset.semana) {
     const d = new Date(estado.semana + 'T00:00:00Z');
     d.setUTCDate(d.getUTCDate() + Number(b.dataset.semana));
@@ -690,64 +1368,149 @@ root.addEventListener('click', async (e) => {
   }
   if (b.dataset.crmEstado !== undefined) {
     estado.crm.estado = b.dataset.crmEstado;
+    estado.crm.offset = 0;
+    return render();
+  }
+  if (b.dataset.crmPag) {
+    estado.crm.offset = Math.max(0, estado.crm.offset + Number(b.dataset.crmPag) * 100);
     return render();
   }
   if (b.matches('[data-sugerencias]')) return abrirSugerencias();
-  if (b.matches('[data-ver-todas]')) {
-    vista.querySelector('[data-tabla-pubs]')?.classList.add('tabla--todas');
-    b.remove();
-    return;
-  }
+  if (b.matches('[data-tratamientos]')) return abrirTratamientos();
   if (b.matches('[data-salir]')) {
     try {
       localStorage.removeItem(KEY);
     } catch {}
     key = '';
+    olvidar();
     return mostrarLogin();
   }
   if (b.matches('[data-cerrar]')) return hoja.close();
   if (b.dataset.unir) {
     const [a, c] = b.dataset.unir.split(',').map(Number);
-    await api('unir', {}, { a, b: c });
+    const ok = await accion(() => api('unir', {}, { a, b: c }), b);
+    if (!ok) return;
+    olvidar();
     return hojaCuerpo.querySelector('.sugerencias--lista') ? abrirSugerencias() : abrirPersona(a);
   }
   if (b.dataset.rechazar) {
-    await api('rechazar', {}, { id: Number(b.dataset.rechazar) });
-    b.closest('li')?.remove();
+    const ok = await accion(() => api('rechazar', {}, { id: Number(b.dataset.rechazar) }), b);
+    if (ok) b.closest('li')?.remove();
     return;
   }
   if (b.dataset.separar) {
-    const r = await api('separar', {}, { id: Number(b.dataset.separar) });
+    const r = await accion(() => api('separar', {}, { id: Number(b.dataset.separar) }), b);
+    if (!r) return;
+    olvidar();
     return abrirPersona(r.principal || Number(b.dataset.separar));
   }
   if (b.dataset.guardarNota) {
     const id = Number(b.dataset.guardarNota);
     const nota = hojaCuerpo.querySelector<HTMLTextAreaElement>(`[data-nota="${id}"]`)!.value;
-    await api('estado', {}, { id, nota });
+    const ok = await accion(() => api('estado', {}, { id, nota }), b);
+    if (!ok) return;
+    olvidar();
     b.textContent = 'Guardada';
     setTimeout(() => (b.textContent = 'Guardar nota'), 1500);
     return;
+  }
+  if (b.dataset.asistencia !== undefined && b.dataset.cita) {
+    const valor = b.dataset.asistencia || null;
+    const r = await accion(() => api('asistencia', {}, { cita_id: b.dataset.cita, cliente: b.dataset.citaCliente, valor }), b);
+    if (!r) return;
+    olvidar();
+    aviso(valor === 'no_vino' && r.aviso ? 'Marcado: no vino. El bot le escribe para reprogramar.' : valor ? `Marcado: ${ASIS[valor].toLowerCase()}.` : 'Asistencia sin marcar.');
+    return abrirPersona(personaAbierta);
+  }
+  if (b.dataset.editarCierre) {
+    const z = ((hojaCuerpo as any)._cierres || []).find((x: any) => String(x.id) === b.dataset.editarCierre);
+    const form = hojaCuerpo.querySelector<HTMLFormElement>('.form-cierre');
+    if (z && form) {
+      form.outerHTML = formCierre(personaAbierta, (hojaCuerpo as any)._tratamientos || [], (hojaCuerpo as any)._moneda, z);
+      hojaCuerpo.querySelector('.form-cierre')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    return;
+  }
+  if (b.matches('[data-cancelar-cierre]')) return abrirPersona(personaAbierta);
+  if (b.dataset.borrarCierre) {
+    if (!confirm('¿Borrar este resultado?')) return;
+    const ok = await accion(() => api('cierre', {}, { persona_id: personaAbierta, id: Number(b.dataset.borrarCierre), borrar: true }), b);
+    if (!ok) return;
+    olvidar();
+    return abrirPersona(personaAbierta);
   }
   if (b.dataset.persona && !t.closest('a')) return abrirPersona(Number(b.dataset.persona));
 });
 
 root.addEventListener('change', async (e) => {
   const t = e.target as HTMLSelectElement;
-  if (t.matches('[data-crm-canal]')) {
-    estado.crm.canal = t.value;
+  if (t.dataset.crm) {
+    (estado.crm as any)[t.dataset.crm] = t.value;
+    estado.crm.offset = 0;
     return render();
   }
-  if (t.matches('[data-crm-temp]')) {
-    estado.crm.temp = t.value;
-    return render();
+  if (t.matches('[data-pubs-desde]')) {
+    estado.pubs = t.value as any;
+    escribirHash();
+    return render(true);
+  }
+  if (t.matches('[data-pubs-tipo]')) {
+    tipoPubs = t.value;
+    return render(true);
   }
   if (t.dataset.estado) {
-    await api('estado', {}, { id: Number(t.dataset.estado), estado: t.value || null });
+    const ok = await accion(() => api('estado', {}, { id: Number(t.dataset.estado), estado: t.value || null }));
+    if (!ok) return;
+    olvidar();
     return abrirPersona(Number(t.dataset.estado));
   }
   if (t.dataset.enlazar) {
-    await api('creativo', {}, { cliente: t.dataset.enlazarCliente, clave: t.dataset.enlazar, creativo_id: t.value || null });
+    const ok = await accion(() => api('creativo', {}, { cliente: t.dataset.enlazarCliente, clave: t.dataset.enlazar, creativo_id: t.value || null }));
+    if (!ok) return;
+    olvidar();
     return render();
+  }
+  // Formulario de resultado: mostrar los campos de cada opción.
+  const form = t.closest<HTMLFormElement>('.form-cierre');
+  if (form) {
+    if (t.name === 'resultado') form.dataset.res = t.value;
+    form.dataset.otro = String((form.elements.namedItem('tratamiento') as HTMLSelectElement).value === '__otro');
+  }
+});
+
+root.addEventListener('submit', async (e) => {
+  const form = e.target as HTMLFormElement;
+  if (form.matches('.form-cierre')) {
+    e.preventDefault();
+    const fd = new FormData(form);
+    const tratamiento = fd.get('tratamiento') === '__otro' ? String(fd.get('otro') || '').trim() : String(fd.get('tratamiento') || '');
+    const resultado = String(fd.get('resultado'));
+    if (resultado === 'cerro' && !tratamiento) return aviso('Elegí el tratamiento que cerró.', 'mal');
+    const body = {
+      persona_id: Number(form.dataset.cierre),
+      id: form.dataset.id ? Number(form.dataset.id) : undefined,
+      resultado,
+      tratamiento: resultado === 'no_cerro' ? null : tratamiento || null,
+      monto: resultado === 'no_cerro' ? null : fd.get('monto') || null,
+      fecha: fd.get('fecha') || null,
+      motivo: resultado === 'no_cerro' ? fd.get('motivo') || null : null,
+      nota: fd.get('nota') || null,
+    };
+    const ok = await accion(() => api('cierre', {}, body), form.querySelector('button[type=submit]'));
+    if (!ok) return;
+    olvidar();
+    aviso(resultado === 'cerro' ? `Cierre guardado: ${tratamiento}.` : 'Resultado guardado.');
+    return abrirPersona(Number(form.dataset.cierre));
+  }
+  if (form.dataset.formTratamientos) {
+    e.preventDefault();
+    const lista = String(new FormData(form).get('lista') || '').split('\n').map((x) => x.trim()).filter(Boolean);
+    const r = await accion(() => api('tratamientos', {}, { cliente: form.dataset.formTratamientos, lista }), form.querySelector('button'));
+    if (!r) return;
+    const c = clientes.find((x) => x.slug === form.dataset.formTratamientos);
+    if (c) c.config.tratamientos = r.lista;
+    aviso('Lista guardada.');
+    hoja.close();
   }
 });
 
@@ -757,14 +1520,19 @@ $<HTMLInputElement>('[data-buscar]').addEventListener('input', (e) => {
   clearTimeout(espera);
   espera = setTimeout(() => {
     estado.crm.q = (e.target as HTMLInputElement).value.trim();
+    estado.crm.offset = 0;
     estado.tab = 'crm';
     render();
   }, 300);
 });
 
-// Al cerrar la hoja se refresca la vista (pudo cambiar un estado o una unión).
+// Al cerrar el panel se refresca la vista (pudo cambiar un estado, una asistencia o un cierre).
 hoja.addEventListener('close', () => {
-  if (estado.tab === 'crm') render();
+  hoja.dataset.abierta = '';
+  fichaAbierta = '';
+  personaAbierta = 0;
+  escribirHash();
+  if (estado.tab === 'crm' || estado.tab === 'resumen') render(true);
 });
 hoja.addEventListener('click', (e) => {
   if (e.target === hoja) hoja.close();
@@ -789,15 +1557,17 @@ login.addEventListener('submit', async (e) => {
 async function iniciar() {
   if (!key) return mostrarLogin();
   try {
-    const r = await api('clientes');
+    const [r, yo] = await Promise.all([api('clientes'), api('yo')]);
     clientes = r.clientes;
     ESTADOS = r.estados;
+    acceso = yo;
   } catch {
     login.querySelector('[data-login-error]')!.textContent = key ? 'Clave incorrecta.' : '';
     return;
   }
   login.hidden = true;
   $('[data-app]').hidden = false;
+  root.classList.toggle('ag--cliente', !!acceso.cliente);
   leerHash();
   render();
 }

@@ -23,13 +23,13 @@ export async function sha256(texto) {
 }
 
 /**
- * Claves de admin. Devuelve de quién es la clave del header X-Admin-Key, o null:
- *   - ADMIN_KEY (Juan) y secrets ADMIN_KEY_<NOMBRE> (ej. ADMIN_KEY_TOMAS);
+ * Claves del panel. Devuelve { usuario, cliente } de la clave del header X-Admin-Key, o null:
+ *   - ADMIN_KEY (Juan) y secrets ADMIN_KEY_<NOMBRE> (ej. ADMIN_KEY_TOMAS): equipo, cliente null;
  *   - usuarios de la tabla panel_usuarios (alta con invitación, /api/agencia/alta),
- *     con el formato "<nombre>.<secreto>". Para sacarle el acceso a alguien se
- *     borra su secret o su fila.
+ *     con el formato "<nombre>.<secreto>". Si la fila tiene cliente, solo ve ese cliente.
+ *     Para sacarle el acceso a alguien se borra su secret o su fila.
  */
-export async function usuarioAdmin(request, env) {
+export async function accesoPanel(request, env) {
   const dada = request.headers.get('X-Admin-Key') || '';
   if (!dada || dada.length > 200) return null;
   let quien = null;
@@ -37,12 +37,24 @@ export async function usuarioAdmin(request, env) {
     const m = /^ADMIN_KEY(?:_([A-Z0-9]+))?$/.exec(nombre);
     if (m && typeof valor === 'string' && valor.length >= 12 && mismaClave(dada, valor)) quien = (m[1] || 'juan').toLowerCase();
   }
-  if (quien) return quien;
+  if (quien) return { usuario: quien, cliente: null };
   const m = /^([a-z0-9]{2,20})\.(.{14,})$/.exec(dada);
   if (!m || !env.DB) return null;
-  const u = await env.DB.prepare('SELECT sal, hash FROM panel_usuarios WHERE nombre = ?').bind(m[1]).first().catch(() => null);
+  const u = await env.DB.prepare('SELECT sal, hash, cliente FROM panel_usuarios WHERE nombre = ?').bind(m[1]).first().catch(() => null);
   if (!u || !mismaClave(await sha256(u.sal + m[2]), u.hash)) return null;
-  return m[1];
+  return { usuario: m[1], cliente: u.cliente || null };
+}
+
+/** Solo el equipo de Gravity: los usuarios de un cliente no entran a la web, al recurso ni a la vista Agencia. */
+export async function usuarioAdmin(request, env) {
+  const a = await accesoPanel(request, env);
+  return a && !a.cliente ? a.usuario : null;
+}
+
+/** Cliente de un usuario del panel (null = equipo). Para el conector de Claude. */
+export async function clienteDeUsuario(env, usuario) {
+  const r = await env.DB.prepare('SELECT cliente FROM panel_usuarios WHERE nombre = ?').bind(usuario).first().catch(() => null);
+  return r?.cliente || null;
 }
 
 /**
@@ -57,14 +69,14 @@ export async function altaUsuario(env, body) {
   if (clave.length < 14 || clave.length > 120) return { status: 400, error: "La contraseña tiene que tener entre 14 y 120 caracteres." };
   const h = await sha256(inv);
   const fila = await env.DB.prepare(
-    "UPDATE panel_invitaciones SET usada = datetime('now') WHERE hash = ? AND usada IS NULL AND vence > datetime('now') RETURNING nombre",
+    "UPDATE panel_invitaciones SET usada = datetime('now') WHERE hash = ? AND usada IS NULL AND vence > datetime('now') RETURNING nombre, cliente",
   ).bind(h).first();
   if (!fila) return { status: 403, error: 'La invitación no existe, ya se usó o venció.' };
   const sal = crypto.randomUUID();
   await env.DB.prepare(
-    'INSERT INTO panel_usuarios (nombre, sal, hash) VALUES (?, ?, ?) ON CONFLICT(nombre) DO UPDATE SET sal = excluded.sal, hash = excluded.hash',
-  ).bind(fila.nombre, sal, await sha256(sal + clave)).run();
-  return { status: 200, nombre: fila.nombre };
+    'INSERT INTO panel_usuarios (nombre, sal, hash, cliente) VALUES (?, ?, ?, ?) ON CONFLICT(nombre) DO UPDATE SET sal = excluded.sal, hash = excluded.hash, cliente = excluded.cliente',
+  ).bind(fila.nombre, sal, await sha256(sal + clave), fila.cliente || null).run();
+  return { status: 200, nombre: fila.nombre, cliente: fila.cliente || null };
 }
 
 const LISTA = `

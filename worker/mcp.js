@@ -16,7 +16,7 @@
  * a alguien: borrar su usuario (panel_usuarios o su secret) o sus tokens en mcp_token.
  */
 import { empty, json } from './util.js';
-import { altaUsuario, sha256, usuarioAdmin } from './recurso/admin.js';
+import { accesoPanel, altaUsuario, clienteDeUsuario, sha256 } from './recurso/admin.js';
 import { lectura } from './agencia.js';
 
 const PROTOCOLOS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
@@ -219,7 +219,7 @@ async function autorizar(request, env, origen) {
     usuario = alta.nombre;
   } else {
     const nombre = String(f.get('usuario') || '').trim().toLowerCase();
-    const probar = (k) => usuarioAdmin(new Request(origen, { headers: { 'X-Admin-Key': k } }), env);
+    const probar = async (k) => (await accesoPanel(new Request(origen, { headers: { 'X-Admin-Key': k } }), env))?.usuario;
     usuario = (nombre && (await probar(`${nombre}.${clave}`))) || (await probar(clave));
   }
   if (!usuario) {
@@ -307,8 +307,8 @@ export async function limpiarMcp(env) {
 const INSTRUCCIONES = `Panel de métricas de Gravity Studios, agencia de marketing para clínicas estéticas. Clientes: gravity (la agencia), caro (Dra. Carolina Alonso, odontóloga, Bogotá) y guille (Dr. Guillermo Cienfuegos, cirujano plástico, Río Cuarto). "all" suma los tres.
 Horarios: Argentina es UTC-3 y los días del panel se cortan en hora de Argentina. Las fechas se pasan como "AAAA-MM-DD" (día de Argentina, el "hasta" incluye ese día entero) o "AAAA-MM-DD HH:MM:SS" en UTC.
 Frescura: los bots se sincronizan cada 10 minutos; Instagram, Notion (creativos y trials) y Meta Ads una vez por día a las 08:30 de Argentina, así que el día de hoy y el de ayer pueden estar incompletos.
-Glosario: conversaciones = contactos nuevos del bot (WhatsApp o DM de Instagram) creados en el período, sin contar contactos previos. Calificados = llegaron a la fase de calificación del bot. Agendados = reservaron una cita en el período (bot o Calendly). Asistieron = citas no canceladas y sin "no vino" cuyo horario ya pasó. Gasto en la moneda de la cuenta de anuncios del cliente (ver la herramienta clientes); Caro no tiene gasto porque Meta no deja leer su cuenta. CPR = costo por resultado, HR = hook rate (reproducciones de 3 s / impresiones), RR = retención (reproducciones al 100 % / 3 s), CTR = clics / impresiones.
-Herramientas: para números usá resumen, bot, instagram y anuncios; para personas, crm, persona y sugerencias; para cualquier otro dato o cruce, esquema y después sql (SELECT sobre toda la base). Todo es de solo lectura.
+Glosario: conversaciones = contactos nuevos del bot (WhatsApp o DM de Instagram) creados en el período, sin contar contactos previos. Calificados = llegaron a la fase de calificación del bot. Agendados = reservaron una cita en el período (bot o Calendly). Asistieron = citas marcadas "vino" en el CRM; si nadie la marcó, citas no canceladas y sin "no vino" cuyo horario ya pasó. Cierres = tratamientos cerrados cargados en el CRM (tratamiento, monto en la moneda de ventas del cliente y fecha); tasa de cierre = cerraron / (cerraron + no cerraron). Gasto en la moneda de la cuenta de anuncios del cliente (ver la herramienta clientes: config.moneda_ventas); el ROAS (ingresos / gasto) y el costo por cierre solo se calculan si las dos monedas coinciden. CPR = costo por resultado, HR = hook rate (reproducciones de 3 s / impresiones), RR = reproducciones al 100 % / 3 s, hold = ThruPlays / 3 s, CTR = clics / impresiones. skip_rate = % que se va en los primeros 3 s de un reel; ret_pct = % del video que se ve en promedio (tiempo medio / duración).
+Herramientas: para números usá resumen, bot, instagram y anuncios; para tablas filtradas por métrica, publicaciones e historias; para todo sobre un creativo (curva de retención, anuncios, crecimiento de vistas, embudo hasta cierres), ficha; para personas, crm, persona y sugerencias; para cualquier otro dato o cruce, esquema y después sql (SELECT sobre toda la base). Todo es de solo lectura.
 Los datos de pacientes y leads (nombres, teléfonos, emails) son confidenciales: usalos para el análisis que te pidan y no los copies afuera sin que te lo pidan.`;
 
 const CLIENTE = {
@@ -380,6 +380,9 @@ const HERRAMIENTAS = [
         estado: { type: 'string', description: 'Filtra por estado (ver la lista de estados).' },
         canal: { type: 'string', enum: ['wa', 'ig', 'web'], description: 'Solo personas con ese canal.' },
         temp: { type: 'string', enum: ['caliente', 'tibio', 'frio'], description: 'Filtra por temperatura.' },
+        resultado: { type: 'string', enum: ['cerro', 'no_cerro', 'en_proceso', 'sin'], description: 'Resultado comercial cargado (sin = ninguno).' },
+        asistencia: { type: 'string', enum: ['vino', 'no_vino', 'sin_marcar'], description: 'Asistencia a la cita marcada en el CRM (sin_marcar = citas pasadas sin marcar).' },
+        orden: { type: 'string', enum: ['actividad', 'creado', 'monto', 'cita'], description: 'Orden de la lista. Por defecto, última actividad.' },
         offset: { type: 'integer', minimum: 0, description: 'Para paginar de a 100.' },
       },
       additionalProperties: false,
@@ -400,6 +403,75 @@ const HERRAMIENTAS = [
     description: 'Pares de personas que la IA cree que pueden ser la misma (por ejemplo un perfil de Instagram y uno de WhatsApp), con puntaje y razón, pendientes de confirmar en el panel.',
     inputSchema: { type: 'object', properties: { cliente: CLIENTE }, additionalProperties: false },
     annotations: { title: 'Sugerencias', ...SOLO_LECTURA },
+  },
+  {
+    name: 'publicaciones',
+    title: 'Publicaciones filtradas por métrica',
+    description:
+      'Tabla de publicaciones (Instagram, TikTok, YouTube) con filtros por cualquier métrica, orden y paginado. Métricas: vistas, alcance, likes, comentarios, compartidos, guardados, interacciones, follows, visitas_perfil, ret_s (segundos medios vistos), ret_pct (% del video visto), skip_rate (% que se va en los primeros 3 s), duracion_s, completitud, vistas_1d/3d/7d/30d (vistas a esa edad), tasa_interaccion/guardado/compartido/comentario (% sobre alcance), comentarios_bot (comentarios que respondió el bot), anuncios (cuántos anuncios la usan), edad_d. Trae total y un resumen del conjunto filtrado. Para ver una a fondo, usá ficha con tipo=publicacion e id.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cliente: CLIENTE,
+        ...RANGO,
+        cuenta: { type: 'string', description: 'Cuenta (slug), ej. gravity, gravity_clinicas, caro.' },
+        plataforma: { type: 'string', enum: ['instagram', 'tiktok', 'youtube'] },
+        tipo: { type: 'string', enum: ['reel', 'carrusel', 'foto', 'feed', 'video'] },
+        q: { type: 'string', description: 'Busca en el texto de la publicación.' },
+        filtros: {
+          type: 'object',
+          description: 'Rangos por métrica: {"min_comentarios": 20, "max_skip_rate": 40}.',
+          additionalProperties: { type: 'number' },
+        },
+        orden: { type: 'string', description: 'campo:asc|desc, ej. "vistas:desc" o "skip_rate:asc". Por defecto fecha:desc.' },
+        limite: { type: 'integer', minimum: 1, maximum: 200 },
+        offset: { type: 'integer', minimum: 0 },
+      },
+      additionalProperties: false,
+    },
+    annotations: { title: 'Publicaciones', ...SOLO_LECTURA },
+  },
+  {
+    name: 'historias',
+    title: 'Historias de Instagram',
+    description:
+      'Historias (se miden cada 4 horas mientras viven): vistas, alcance, respuestas, compartidos, follows, visitas_perfil, taps_adelante, taps_atras, salidas, siguiente (pasó a la cuenta siguiente) y las tasas tasa_salida/adelante/atras (% sobre vistas). Con filtros min_/max_, orden y resumen por día.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cliente: CLIENTE,
+        ...RANGO,
+        filtros: { type: 'object', additionalProperties: { type: 'number' }, description: 'Rangos por métrica, ej. {"min_vistas": 100}.' },
+        orden: { type: 'string', description: 'campo:asc|desc. Por defecto fecha:desc.' },
+        limite: { type: 'integer', minimum: 1, maximum: 200 },
+        offset: { type: 'integer', minimum: 0 },
+      },
+      additionalProperties: false,
+    },
+    annotations: { title: 'Historias', ...SOLO_LECTURA },
+  },
+  {
+    name: 'audiencia',
+    title: 'Audiencia de Instagram',
+    description: 'Alcance y vistas por día separados en seguidores y no seguidores, y la última foto de la demografía de seguidores (edad, género, ciudad, país) de cada cuenta.',
+    inputSchema: { type: 'object', properties: { cliente: CLIENTE, ...RANGO }, additionalProperties: false },
+    annotations: { title: 'Audiencia', ...SOLO_LECTURA },
+  },
+  {
+    name: 'ficha',
+    title: 'Ficha de un creativo',
+    description:
+      'Todo de un creativo: tipo=publicacion (id = media id de Instagram), anuncio (ad_id de Meta) o creativo (id de Notion). Junta las publicaciones y los anuncios del mismo creativo y devuelve: métricas de cada publicación y su comparación con la mediana de la cuenta (90 días, mismo tipo), crecimiento de vistas por medición (publicacion_dia), los anuncios que la usan con gasto, CPR, hook, hold, CTR, CPM y rankings de calidad, la curva de retención del anuncio (curva.puntos: % de los que empezaron que siguen mirando en cada segundo de curva.tramos), p25 a p100, palabras comentadas, trials del creativo, las personas que llegaron por él y el embudo completo hasta asistieron, cierres, ingresos y ROAS.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tipo: { type: 'string', enum: ['publicacion', 'anuncio', 'creativo'] },
+        id: { type: 'string', description: 'id de la publicación, del anuncio o del creativo.' },
+      },
+      required: ['tipo', 'id'],
+      additionalProperties: false,
+    },
+    annotations: { title: 'Ficha', ...SOLO_LECTURA },
   },
   {
     name: 'esquema',
@@ -485,7 +557,14 @@ async function esquema(env) {
 const GUIA_TABLAS = {
   clientes: 'Clientes de la agencia (slug, moneda, canales, config del bot).',
   bot_contacto: 'Un contacto por cliente y por charla del bot (WhatsApp o "ig:<id>"): nombre, usuario_ig, origen (palabra con la que escribió), fase, modo, etiquetas JSON, anuncio_id, agendada_at, cita_*, servicio, fechas. Sin el texto de la charla.',
-  bot_cita: 'Citas (bot o Calendly): estado, inicio, no_show, pago_estado.',
+  bot_cita: 'Citas (bot, Calendly o creadas desde el panel): estado, inicio, no_show, pago_estado y asistencia marcada en el CRM (asistio | no_vino, gana sobre no_show).',
+  crm_cierre: 'Resultado comercial de cada persona cargado en el CRM: cerro (tratamiento, monto, moneda, fecha), no_cerro (motivo) o en_proceso. Una persona puede tener varios.',
+  publicacion_dia: 'Una foto por publicación y por día de medición (vistas, alcance, likes…, edad_h): curva de crecimiento de vistas.',
+  historias: 'Historias de Instagram con navegación (taps adelante/atrás, salidas, siguiente).',
+  ig_demografia: 'Demografía de seguidores por cuenta (dimension: age, gender, city, country), una foto por semana.',
+  ads_curva: 'Curva de retención de toda la vida de cada anuncio (video_play_curve_actions de Meta, JSON) y p25 a p100.',
+  ads_anuncio: 'Datos de cada anuncio y su creativo: video_id, duración, ig_media_id (el reel de Instagram que usa), texto.',
+  ads_desglose: 'Gasto y resultados de una semana por edad/género y por ubicación (Feed, Reels, Historias…).',
   bot_evento: 'Eventos del bot por contacto: cambios de fase, etiquetas, pase al equipo ("pase"), mensajes del equipo ("humano").',
   bot_anuncio: 'Anuncios de Meta vistos por el bot (anuncio_id → nombre).',
   bot_comentario: 'Comentarios de Instagram que el bot respondió con un DM: publicación, usuario, palabra, igsid.',
@@ -496,7 +575,7 @@ const GUIA_TABLAS = {
   publicaciones: 'Publicaciones de IG, TikTok y YouTube con sus métricas.',
   creativos: 'Creativos de Notion (Planificador).',
   trials: 'Trials de Notion (variantes de un creativo) con vistas y ganadora.',
-  ads_dia: 'Meta Ads por anuncio y día: gasto, impresiones, resultados, plays3s, p100, clics.',
+  ads_dia: 'Meta Ads por anuncio y día: gasto, impresiones, alcance, frecuencia, cpm, cpc, ctr, resultados, plays3s, p25 a p100, thruplays, tiempo medio, rankings, acciones (JSON) y moneda.',
   ads_creativo: 'Enlace manual anuncio → creativo.',
   personas: 'Visitantes de la web identificados (quiz, recurso, Calendly).',
   visitantes: 'Visitantes de la web (anónimos o identificados), con UTM y dispositivo.',
@@ -509,14 +588,23 @@ const GUIA_TABLAS = {
   mcp_log: 'Registro de las consultas hechas por este conector.',
 };
 
-async function llamar(env, nombre, args) {
+/** Herramientas que no se pueden limitar a un cliente: solo el equipo. */
+const SOLO_EQUIPO = ['sql', 'esquema'];
+
+async function llamar(env, nombre, args, quien = {}) {
   if (!HERRAMIENTAS.some((h) => h.name === nombre)) throw new Error(`No existe la herramienta ${nombre}.`);
+  if (quien.cliente && SOLO_EQUIPO.includes(nombre)) throw new Error('Esta herramienta es solo para el equipo de Gravity.');
   if (nombre === 'sql') return sql(env, args.consulta);
   if (nombre === 'esquema') return esquema(env);
   const p = new URLSearchParams();
-  for (const k of ['q', 'estado', 'canal', 'temp']) if (args[k] != null && args[k] !== '') p.set(k, String(args[k]));
+  for (const k of ['q', 'estado', 'canal', 'temp', 'resultado', 'asistencia', 'orden', 'cuenta', 'plataforma', 'tipo'])
+    if (args[k] != null && args[k] !== '') p.set(k, String(args[k]));
   if (args.offset != null) p.set('offset', String(Math.max(0, Number(args.offset) || 0)));
-  if (args.id != null) p.set('id', String(Number(args.id) || 0));
+  if (args.limite != null) p.set('limite', String(Math.max(1, Number(args.limite) || 50)));
+  if (args.id != null) p.set('id', nombre === 'ficha' ? String(args.id) : String(Number(args.id) || 0));
+  if (nombre === 'ficha') p.set('tipo', String(args.tipo || ''));
+  for (const [k, v] of Object.entries(args.filtros && typeof args.filtros === 'object' ? args.filtros : {}))
+    if (/^(min|max)_[a-z0-9_]{1,30}$/.test(k) && Number.isFinite(Number(v))) p.set(k, String(Number(v)));
   if (args.cliente) p.set('cliente', String(args.cliente).toLowerCase());
   for (const [k, fin] of [['desde', false], ['hasta', true]]) {
     if (args[k] == null || args[k] === '') continue;
@@ -529,7 +617,7 @@ async function llamar(env, nombre, args) {
       throw new Error('"semana" tiene que ser un lunes, AAAA-MM-DD.');
     p.set('semana', String(args.semana));
   }
-  const r = await lectura(env.DB, nombre, p);
+  const r = await lectura(env.DB, nombre, p, { forzado: quien.cliente || null });
   if (nombre === 'instagram') return instagramCorto(r, p);
   if (nombre === 'anuncios') delete r.creativos; // la lista de títulos de Notion es para el selector del panel
   return r;
@@ -566,7 +654,8 @@ async function usuarioDelToken(request, env) {
     .bind(await sha256(m[1]))
     .first();
   if (!fila || !(await sigueActivo(env, fila.usuario))) return null;
-  return fila;
+  // Usuario de un cliente: solo ve ese cliente y no tiene sql.
+  return { ...fila, cliente: await clienteDeUsuario(env, fila.usuario) };
 }
 
 const respuesta = (id, result) => ({ jsonrpc: '2.0', id, result });
@@ -615,7 +704,7 @@ async function atender(m, env, ctx, quien) {
     });
   }
   if (method === 'ping') return respuesta(id, {});
-  if (method === 'tools/list') return respuesta(id, { tools: HERRAMIENTAS });
+  if (method === 'tools/list') return respuesta(id, { tools: quien.cliente ? HERRAMIENTAS.filter((h) => !SOLO_EQUIPO.includes(h.name)) : HERRAMIENTAS });
   if (method === 'tools/call') {
     const nombre = String(params?.name || '');
     const args = params?.arguments && typeof params.arguments === 'object' ? params.arguments : {};
@@ -623,7 +712,7 @@ async function atender(m, env, ctx, quien) {
     let ok = 1;
     let resultado;
     try {
-      const datos = await llamar(env, nombre, args);
+      const datos = await llamar(env, nombre, args, quien);
       resultado = { content: [{ type: 'text', text: JSON.stringify(datos) }] };
     } catch (e) {
       ok = 0;

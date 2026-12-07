@@ -287,6 +287,7 @@ export const ESTADOS = {
   no_vino: 'No vino',
   cancelo: 'Canceló',
   cliente: 'Cliente',
+  no_cerro: 'No cerró',
   cerrado: 'Cerrado',
 };
 
@@ -332,7 +333,7 @@ export async function recalcularPersonas(db, ids) {
 
 async function recalcularTanda(db, ids) {
   const L = J(ids);
-  const [personas, bots, citas, webs, horarios, clientes] = (
+  const [personas, bots, citas, webs, horarios, clientes, cierres] = (
     await db.batch([
       db.prepare('SELECT * FROM crm_persona WHERE id IN (SELECT value FROM json_each(?))').bind(L),
       db
@@ -364,6 +365,13 @@ async function recalcularTanda(db, ids) {
         )
         .bind(L),
       db.prepare('SELECT slug, config FROM clientes'),
+      // Cierres cargados a mano, también los de personas que se unieron a esta.
+      db
+        .prepare(
+          `SELECT COALESCE(p.unida_a, p.id) AS pid, c.resultado, c.fecha, c.creado FROM crm_cierre c JOIN crm_persona p ON p.id = c.persona_id
+           WHERE COALESCE(p.unida_a, p.id) IN (SELECT value FROM json_each(?))`
+        )
+        .bind(L),
     ])
   ).map((r) => r.results);
   const cfgs = new Map(clientes.map((c) => [c.slug, JSON.parse(c.config || '{}')]));
@@ -382,10 +390,13 @@ async function recalcularTanda(db, ids) {
     const fase = Math.max(0, ...bot.map((b) => b.fase || 0));
     const quiz = web.map((w) => JSON.parse(w.datos || '{}')).find((x) => x.temperatura || x.quiz);
 
-    const vivas = cs.filter((c) => c.estado !== 'cancelada');
+    const vivas = cs.filter((c) => c.estado !== 'cancelada' || c.asistencia);
     const ultima = vivas[vivas.length - 1];
+    // La asistencia marcada en el panel gana sobre el no_show del bot y sobre la hora.
+    const noVino = (c) => (c.asistencia ? c.asistencia === 'no_vino' : !!c.no_show);
     let estado;
-    if (ultima?.no_show) estado = 'no_vino';
+    if (ultima && noVino(ultima)) estado = 'no_vino';
+    else if (ultima?.asistencia === 'asistio') estado = 'cita_realizada';
     else if (ultima) estado = ultima.inicio && ultima.inicio < t ? 'cita_realizada' : 'agendado';
     else if (cs.length) estado = 'cancelo';
     else if (bot.some((b) => b.agendada_at)) {
@@ -398,6 +409,10 @@ async function recalcularTanda(db, ids) {
     else if (fase >= (cfg.calificado ?? 2) || quiz) estado = 'calificado';
     else if (bot.length) estado = 'conversando';
     else estado = 'nuevo';
+    // El resultado comercial manda: un tratamiento cerrado la hace cliente; si el último es "no cerró", no_cerro.
+    const cier = de(cierres, p.id).sort((a, b) => String(a.fecha || a.creado).localeCompare(String(b.fecha || b.creado)));
+    if (cier.some((c) => c.resultado === 'cerro')) estado = 'cliente';
+    else if (cier.at(-1)?.resultado === 'no_cerro') estado = 'no_cerro';
 
     const actividad = max(
       p.ultima_actividad,
@@ -406,7 +421,7 @@ async function recalcularTanda(db, ids) {
       ...web.map((w) => w.actualizado)
     );
     const reciente = actividad && Date.now() - new Date(actividad.replace(' ', 'T') + 'Z').getTime() < 7 * 864e5;
-    const temperatura = ['agendado', 'cita_realizada', 'cerrado', 'cliente', 'no_vino', 'cancelo'].includes(estado)
+    const temperatura = ['agendado', 'cita_realizada', 'cerrado', 'cliente', 'no_vino', 'cancelo', 'no_cerro'].includes(estado)
       ? null
       : estado === 'listo' || quiz?.temperatura === 'caliente'
         ? 'caliente'

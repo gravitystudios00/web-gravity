@@ -4,8 +4,16 @@
     {
       "name": "gravity",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev"],
+      "runtimeArgs": [
+        "run",
+        "dev"
+      ],
       "port": 4321
+    },
+    {
+      "name": "panel-local",
+      "url": "http://localhost:8787",
+      "port": 8787
     }
   ]
 }
