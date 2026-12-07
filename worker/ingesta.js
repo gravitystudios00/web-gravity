@@ -385,7 +385,7 @@ const COLS_PUB = [
 const COLS_ADS = [
   'cliente', 'nombre', 'campana', 'conjunto', 'objetivo', 'creativo_clave', 'gasto', 'impresiones', 'alcance', 'frecuencia',
   'cpm', 'cpc', 'ctr', 'resultados', 'tipo_resultado', 'leads', 'mensajes', 'plays3s', 'p25', 'p50', 'p75', 'p95', 'p100',
-  'thruplays', 'tiempo_medio_s', 'clics', 'rank_calidad', 'rank_interaccion', 'rank_conversion', 'acciones',
+  'thruplays', 'tiempo_medio_s', 'clics', 'rank_calidad', 'rank_interaccion', 'rank_conversion', 'acciones', 'moneda',
 ];
 
 const SOCIAL = {
@@ -551,7 +551,7 @@ const SOCIAL = {
             s(r.objetivo, 60), claveCreativo(r.nombre), n(r.gasto), i(r.impresiones), i(r.alcance), n(r.frecuencia), n(r.cpm),
             n(r.cpc), n(r.ctr), n(r.resultados), s(r.tipo_resultado, 80), i(r.leads), i(r.mensajes), i(r.plays3s), i(r.p25),
             i(r.p50), i(r.p75), i(r.p95), i(r.p100), i(r.thruplays), n(r.tiempo_medio_s), i(r.clics), s(r.rank_calidad, 40),
-            s(r.rank_interaccion, 40), s(r.rank_conversion, 40), json40(r.acciones)
+            s(r.rank_interaccion, 40), s(r.rank_conversion, 40), json40(r.acciones), s(r.moneda, 8)
           )
         )
     );
