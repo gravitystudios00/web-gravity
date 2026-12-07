@@ -345,84 +345,172 @@ const BOT = {
 
 /* --- Redes y anuncios ----------------------------------------------------------- */
 
+// Todo upsert con COALESCE: si una medición falla y llega vacía, no pisa el valor bueno que ya estaba.
+const diaAr = () => new Date(Date.now() - 3 * 36e5).toISOString().slice(0, 10);
+const json40 = (v, max = 4000) => (v && typeof v === 'object' ? JSON.stringify(v).slice(0, max) : null);
+
+/** "INSERT … ON CONFLICT DO UPDATE SET col = COALESCE(excluded.col, tabla.col)" para una lista de columnas. */
+function upsert(tabla, clave, cols, { pisar = [], extra = '' } = {}) {
+  const todas = [...clave, ...cols];
+  const set = cols
+    .map((c) => (pisar.includes(c) ? `${c} = excluded.${c}` : `${c} = COALESCE(excluded.${c}, ${tabla}.${c})`))
+    .join(', ');
+  return `INSERT INTO ${tabla} (${todas.join(', ')}) VALUES (${todas.map(() => '?').join(', ')})
+    ON CONFLICT (${clave.join(', ')}) DO UPDATE SET ${set}${extra}`;
+}
+
+/** Vistas a N horas de publicado, interpolando entre las mediciones de publicacion_dia. */
+function vistasA(puntos, horas) {
+  let antes = null;
+  let despues = null;
+  for (const p of puntos) {
+    if (p.vistas == null || p.edad_h == null) continue;
+    if (p.edad_h <= horas) antes = p;
+    else if (!despues) despues = p;
+  }
+  if (antes && despues) {
+    const t = (horas - antes.edad_h) / (despues.edad_h - antes.edad_h);
+    return Math.round(antes.vistas + t * (despues.vistas - antes.vistas));
+  }
+  if (despues && despues.edad_h - horas <= 24) return despues.vistas;
+  return null;
+}
+
+const COLS_PUB = [
+  'cliente', 'cuenta', 'plataforma', 'tipo', 'media_type', 'hijos', 'fecha', 'link', 'texto', 'vistas', 'alcance',
+  'likes', 'comentarios', 'compartidos', 'guardados', 'interacciones', 'ret_ms', 'ret_total_ms', 'skip_rate',
+  'duracion_s', 'follows', 'visitas_perfil', 'actividad_perfil', 'completitud', 'ig_id',
+];
+
+const COLS_ADS = [
+  'cliente', 'nombre', 'campana', 'conjunto', 'objetivo', 'creativo_clave', 'gasto', 'impresiones', 'alcance', 'frecuencia',
+  'cpm', 'cpc', 'ctr', 'resultados', 'tipo_resultado', 'leads', 'mensajes', 'plays3s', 'p25', 'p50', 'p75', 'p95', 'p100',
+  'thruplays', 'tiempo_medio_s', 'clics', 'rank_calidad', 'rank_interaccion', 'rank_conversion', 'acciones',
+];
+
 const SOCIAL = {
   async ig_dia(db, filas) {
+    const cols = [
+      'cliente', 'seguidores', 'alcance', 'vistas', 'cuentas_interactuaron', 'interacciones', 'visitas_perfil', 'clics_web',
+      'seguidores_nuevos', 'alcance_seguidores', 'alcance_no_seguidores', 'vistas_seguidores', 'vistas_no_seguidores',
+    ];
+    const sql = upsert('ig_dia', ['cuenta', 'fecha'], cols);
     await enTandas(
       db,
       filas
         .filter((r) => cliente(r.cliente) && r.cuenta && dia(r.fecha))
         .map((r) =>
-          db
-            .prepare(
-              `INSERT INTO ig_dia (cliente, cuenta, fecha, seguidores, alcance, vistas, cuentas_interactuaron,
-                 interacciones, visitas_perfil, clics_web, seguidores_nuevos)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT (cuenta, fecha) DO UPDATE SET
-                 seguidores = COALESCE(excluded.seguidores, ig_dia.seguidores),
-                 alcance = COALESCE(excluded.alcance, ig_dia.alcance), vistas = COALESCE(excluded.vistas, ig_dia.vistas),
-                 cuentas_interactuaron = COALESCE(excluded.cuentas_interactuaron, ig_dia.cuentas_interactuaron),
-                 interacciones = COALESCE(excluded.interacciones, ig_dia.interacciones),
-                 visitas_perfil = COALESCE(excluded.visitas_perfil, ig_dia.visitas_perfil),
-                 clics_web = COALESCE(excluded.clics_web, ig_dia.clics_web),
-                 seguidores_nuevos = COALESCE(excluded.seguidores_nuevos, ig_dia.seguidores_nuevos)`
-            )
-            .bind(
-              cliente(r.cliente), s(r.cuenta, 40), dia(r.fecha), i(r.seguidores), i(r.alcance), i(r.vistas),
-              i(r.cuentas_interactuaron), i(r.interacciones), i(r.visitas_perfil), i(r.clics_web), i(r.seguidores_nuevos)
-            )
+          db.prepare(sql).bind(
+            s(r.cuenta, 40), dia(r.fecha), cliente(r.cliente), i(r.seguidores), i(r.alcance), i(r.vistas),
+            i(r.cuentas_interactuaron), i(r.interacciones), i(r.visitas_perfil), i(r.clics_web), i(r.seguidores_nuevos),
+            i(r.alcance_seguidores), i(r.alcance_no_seguidores), i(r.vistas_seguidores), i(r.vistas_no_seguidores)
+          )
         )
     );
   },
 
-  async publicaciones(db, filas) {
+  async ig_demografia(db, filas) {
+    const sql = upsert('ig_demografia', ['cuenta', 'fecha', 'dimension', 'valor'], ['cliente', 'cantidad'], { pisar: ['cantidad'] });
     await enTandas(
       db,
       filas
-        .filter((r) => cliente(r.cliente) && r.id && r.plataforma)
-        .map((r) => {
-          const fecha = f(r.fecha);
-          // Vistas a los 7 días: se congela la primera medición hecha con 7 días o más de publicado.
-          const edad = fecha ? (Date.now() - new Date(fecha + 'Z').getTime()) / 864e5 : 0;
-          return db
+        .filter((r) => cliente(r.cliente) && r.cuenta && dia(r.fecha) && r.dimension && r.valor != null)
+        .map((r) => db.prepare(sql).bind(s(r.cuenta, 40), dia(r.fecha), s(r.dimension, 20), s(r.valor, 80), cliente(r.cliente), i(r.cantidad)))
+    );
+  },
+
+  async publicaciones(db, filas) {
+    const validas = filas.filter((r) => cliente(r.cliente) && r.id && r.plataforma);
+    const sql = upsert('publicaciones', ['id'], COLS_PUB, { pisar: ['cliente', 'cuenta'], extra: ", actualizado = datetime('now')" });
+    const foto = upsert(
+      'publicacion_dia', ['id', 'fecha'],
+      ['edad_h', 'vistas', 'alcance', 'likes', 'comentarios', 'compartidos', 'guardados', 'interacciones', 'ret_ms', 'skip_rate'],
+      { pisar: ['edad_h'] }
+    );
+    const hoy = diaAr();
+    const stmts = [];
+    for (const r of validas) {
+      const fecha = f(r.fecha);
+      const id = s(r.id, 80);
+      stmts.push(
+        db.prepare(sql).bind(
+          id, cliente(r.cliente), s(r.cuenta, 40), s(r.plataforma, 20), s(r.tipo, 20), s(r.media_type, 20), i(r.hijos), fecha,
+          s(r.link, 300), s(r.texto, 300), i(r.vistas), i(r.alcance), i(r.likes), i(r.comentarios), i(r.compartidos),
+          i(r.guardados), i(r.interacciones), i(r.ret_ms), i(r.ret_total_ms), n(r.skip_rate), n(r.duracion_s), i(r.follows),
+          i(r.visitas_perfil), i(r.actividad_perfil), n(r.completitud), s(r.ig_id, 80)
+        )
+      );
+      if (fecha && r.vistas != null)
+        stmts.push(
+          db.prepare(foto).bind(
+            id, hoy, (Date.now() - new Date(fecha + 'Z').getTime()) / 36e5, i(r.vistas), i(r.alcance), i(r.likes),
+            i(r.comentarios), i(r.compartidos), i(r.guardados), i(r.interacciones), i(r.ret_ms), n(r.skip_rate)
+          )
+        );
+    }
+    await enTandas(db, stmts);
+
+    // Vistas a 1, 3, 7 y 30 días, interpoladas entre mediciones (antes: solo si justo se medía entre los días 7 y 9).
+    const ids = validas.map((r) => s(r.id, 80));
+    for (let k = 0; k < ids.length; k += 400) {
+      const { results } = await db
+        .prepare(
+          `SELECT d.id, d.edad_h, d.vistas FROM json_each(?) j CROSS JOIN publicacion_dia d WHERE d.id = j.value ORDER BY d.id, d.edad_h`
+        )
+        .bind(JSON.stringify(ids.slice(k, k + 400)))
+        .all();
+      const por = new Map();
+      for (const p of results) (por.get(p.id) || por.set(p.id, []).get(p.id)).push(p);
+      const upd = [];
+      for (const [id, puntos] of por) {
+        const [v1, v3, v7, v30] = [24, 72, 168, 720].map((h) => vistasA(puntos, h));
+        if (v1 == null && v3 == null && v7 == null && v30 == null) continue;
+        upd.push(
+          db
             .prepare(
-              `INSERT INTO publicaciones (id, cliente, cuenta, plataforma, tipo, fecha, link, texto, vistas, alcance,
-                 likes, comentarios, compartidos, guardados, interacciones, ret_ms, completitud, ig_id, vistas_7d, actualizado)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-               ON CONFLICT (id) DO UPDATE SET cliente = excluded.cliente, cuenta = excluded.cuenta, tipo = excluded.tipo,
-                 fecha = excluded.fecha, link = excluded.link, texto = excluded.texto, vistas = excluded.vistas,
-                 alcance = excluded.alcance, likes = excluded.likes, comentarios = excluded.comentarios,
-                 compartidos = excluded.compartidos, guardados = excluded.guardados, interacciones = excluded.interacciones,
-                 ret_ms = excluded.ret_ms, completitud = excluded.completitud, ig_id = COALESCE(excluded.ig_id, publicaciones.ig_id),
-                 vistas_7d = COALESCE(publicaciones.vistas_7d, excluded.vistas_7d), actualizado = datetime('now')`
+              `UPDATE publicaciones SET vistas_1d = COALESCE(?, vistas_1d), vistas_3d = COALESCE(?, vistas_3d),
+                 vistas_7d = COALESCE(?, vistas_7d), vistas_30d = COALESCE(?, vistas_30d) WHERE id = ?`
             )
-            .bind(
-              s(r.id, 80), cliente(r.cliente), s(r.cuenta, 40), s(r.plataforma, 20), s(r.tipo, 20), fecha,
-              s(r.link, 300), s(r.texto, 300), i(r.vistas), i(r.alcance), i(r.likes), i(r.comentarios),
-              i(r.compartidos), i(r.guardados), i(r.interacciones), i(r.ret_ms), n(r.completitud), s(r.ig_id, 80),
-              edad >= 7 && edad < 9 ? i(r.vistas) : null
-            );
-        })
+            .bind(v1, v3, v7, v30, id)
+        );
+      }
+      await enTandas(db, upd);
+    }
+  },
+
+  async historias(db, filas) {
+    const cols = [
+      'cliente', 'cuenta', 'fecha', 'media_type', 'link', 'vistas', 'alcance', 'respuestas', 'compartidos', 'follows',
+      'visitas_perfil', 'interacciones', 'taps_adelante', 'taps_atras', 'salidas', 'siguiente',
+    ];
+    const sql = upsert('historias', ['id'], cols, { extra: ", actualizado = datetime('now')" });
+    await enTandas(
+      db,
+      filas
+        .filter((r) => cliente(r.cliente) && r.id)
+        .map((r) =>
+          db.prepare(sql).bind(
+            s(r.id, 80), cliente(r.cliente), s(r.cuenta, 40), f(r.fecha), s(r.media_type, 20), s(r.link, 300), i(r.vistas),
+            i(r.alcance), i(r.respuestas), i(r.compartidos), i(r.follows), i(r.visitas_perfil), i(r.interacciones),
+            i(r.taps_adelante), i(r.taps_atras), i(r.salidas), i(r.siguiente)
+          )
+        )
     );
   },
 
   async creativos(db, filas) {
+    const sql = upsert('creativos', ['id'], ['cliente', 'titulo', 'clave', 'url', 'formato', 'org_anun', 'angulo', 'fecha_pub'], {
+      pisar: ['cliente', 'titulo', 'clave', 'url', 'formato', 'org_anun', 'fecha_pub'],
+    });
     await enTandas(
       db,
       filas
         .filter((r) => cliente(r.cliente) && r.id && r.titulo)
         .map((r) =>
-          db
-            .prepare(
-              `INSERT INTO creativos (id, cliente, titulo, clave, url, formato, org_anun, angulo, fecha_pub)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT (id) DO UPDATE SET cliente = excluded.cliente, titulo = excluded.titulo, clave = excluded.clave,
-                 url = excluded.url, formato = excluded.formato, org_anun = excluded.org_anun,
-                 angulo = excluded.angulo, fecha_pub = excluded.fecha_pub`
-            )
-            .bind(
-              s(r.id, 40).replace(/-/g, ''), cliente(r.cliente), s(r.titulo, 200), claveCreativo(r.titulo), s(r.url, 300),
-              s(r.formato, 60), s(r.org_anun, 40), s(r.angulo, 120), dia(r.fecha_pub)
-            )
+          db.prepare(sql).bind(
+            s(r.id, 40).replace(/-/g, ''), cliente(r.cliente), s(r.titulo, 200), claveCreativo(r.titulo), s(r.url, 300),
+            s(r.formato, 60), s(r.org_anun, 40), s(r.angulo, 120), dia(r.fecha_pub)
+          )
         )
     );
   },
@@ -438,7 +526,7 @@ const SOCIAL = {
               `INSERT INTO trials (id, cliente, titulo, ig_media_id, creativo_id, vistas, ganadora, patron, publicado)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT (id) DO UPDATE SET titulo = excluded.titulo, ig_media_id = excluded.ig_media_id,
-                 creativo_id = excluded.creativo_id, vistas = excluded.vistas, ganadora = excluded.ganadora,
+                 creativo_id = excluded.creativo_id, vistas = COALESCE(excluded.vistas, trials.vistas), ganadora = excluded.ganadora,
                  patron = excluded.patron, publicado = excluded.publicado`
             )
             .bind(
@@ -451,27 +539,69 @@ const SOCIAL = {
   },
 
   async ads_dia(db, filas) {
+    // Meta corrige los números de los últimos días (atribución tardía): acá sí se pisan.
+    const sql = upsert('ads_dia', ['ad_id', 'fecha'], COLS_ADS, { pisar: ['gasto', 'impresiones', 'resultados'] });
     await enTandas(
       db,
       filas
         .filter((r) => cliente(r.cliente) && r.ad_id && dia(r.fecha))
         .map((r) =>
-          db
-            .prepare(
-              `INSERT INTO ads_dia (ad_id, fecha, cliente, nombre, campana, conjunto, objetivo, creativo_clave, gasto,
-                 impresiones, resultados, tipo_resultado, leads, mensajes, plays3s, p100, clics)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT (ad_id, fecha) DO UPDATE SET nombre = excluded.nombre, campana = excluded.campana,
-                 conjunto = excluded.conjunto, objetivo = excluded.objetivo, creativo_clave = excluded.creativo_clave,
-                 gasto = excluded.gasto, impresiones = excluded.impresiones, resultados = excluded.resultados,
-                 tipo_resultado = excluded.tipo_resultado, leads = excluded.leads, mensajes = excluded.mensajes,
-                 plays3s = excluded.plays3s, p100 = excluded.p100, clics = excluded.clics`
-            )
-            .bind(
-              s(r.ad_id, 40), dia(r.fecha), cliente(r.cliente), s(r.nombre, 200), s(r.campana, 200), s(r.conjunto, 200),
-              s(r.objetivo, 60), claveCreativo(r.nombre), n(r.gasto), i(r.impresiones), n(r.resultados),
-              s(r.tipo_resultado, 80), i(r.leads), i(r.mensajes), i(r.plays3s), i(r.p100), i(r.clics)
-            )
+          db.prepare(sql).bind(
+            s(r.ad_id, 40), dia(r.fecha), cliente(r.cliente), s(r.nombre, 200), s(r.campana, 200), s(r.conjunto, 200),
+            s(r.objetivo, 60), claveCreativo(r.nombre), n(r.gasto), i(r.impresiones), i(r.alcance), n(r.frecuencia), n(r.cpm),
+            n(r.cpc), n(r.ctr), n(r.resultados), s(r.tipo_resultado, 80), i(r.leads), i(r.mensajes), i(r.plays3s), i(r.p25),
+            i(r.p50), i(r.p75), i(r.p95), i(r.p100), i(r.thruplays), n(r.tiempo_medio_s), i(r.clics), s(r.rank_calidad, 40),
+            s(r.rank_interaccion, 40), s(r.rank_conversion, 40), json40(r.acciones)
+          )
+        )
+    );
+  },
+
+  async ads_curva(db, filas) {
+    const cols = ['cliente', 'curva', 'impresiones', 'plays3s', 'p25', 'p50', 'p75', 'p95', 'p100', 'thruplays', 'tiempo_medio_s', 'gasto'];
+    const sql = upsert('ads_curva', ['ad_id'], cols, { extra: ", actualizado = datetime('now')" });
+    await enTandas(
+      db,
+      filas
+        .filter((r) => cliente(r.cliente) && r.ad_id)
+        .map((r) =>
+          db.prepare(sql).bind(
+            s(r.ad_id, 40), cliente(r.cliente), Array.isArray(r.curva) ? JSON.stringify(r.curva.slice(0, 120).map(n)) : null,
+            i(r.impresiones), i(r.plays3s), i(r.p25), i(r.p50), i(r.p75), i(r.p95), i(r.p100), i(r.thruplays),
+            n(r.tiempo_medio_s), n(r.gasto)
+          )
+        )
+    );
+  },
+
+  async ads_anuncio(db, filas) {
+    const cols = ['cliente', 'nombre', 'estado', 'creative_id', 'video_id', 'duracion_s', 'ig_media_id', 'permalink', 'titulo', 'texto'];
+    const sql = upsert('ads_anuncio', ['ad_id'], cols, { pisar: ['estado'], extra: ", actualizado = datetime('now')" });
+    await enTandas(
+      db,
+      filas
+        .filter((r) => cliente(r.cliente) && r.ad_id)
+        .map((r) =>
+          db.prepare(sql).bind(
+            s(r.ad_id, 40), cliente(r.cliente), s(r.nombre, 200), s(r.estado, 40), s(r.creative_id, 40), s(r.video_id, 40),
+            n(r.duracion_s), s(r.ig_media_id, 80), s(r.permalink, 300), s(r.titulo, 200), s(r.texto, 1000)
+          )
+        )
+    );
+  },
+
+  async ads_desglose(db, filas) {
+    const cols = ['gasto', 'impresiones', 'alcance', 'resultados', 'clics'];
+    const sql = upsert('ads_desglose', ['cliente', 'semana', 'dimension', 'valor'], cols, { pisar: cols });
+    await enTandas(
+      db,
+      filas
+        .filter((r) => cliente(r.cliente) && dia(r.semana) && r.dimension && r.valor)
+        .map((r) =>
+          db.prepare(sql).bind(
+            cliente(r.cliente), dia(r.semana), s(r.dimension, 30), s(r.valor, 80), n(r.gasto), i(r.impresiones), i(r.alcance),
+            n(r.resultados), i(r.clics)
+          )
         )
     );
   },
