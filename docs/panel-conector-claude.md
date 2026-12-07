@@ -25,7 +25,7 @@ En el panel web (`/admin/`), la clave se escribe todo junto: `usuario.contraseñ
 
 ## Qué puede leer
 
-Todo es de solo lectura. Las herramientas son:
+Todo es de solo lectura. Un usuario de cliente ve solo su cliente y no tiene `esquema` ni `sql`. Las herramientas son:
 
 | Herramienta | Qué devuelve |
 |---|---|
@@ -34,7 +34,10 @@ Todo es de solo lectura. Las herramientas son:
 | `bot` | Embudo por fase, canales, origen, etiquetas, anuncios, citas, tiempo de respuesta |
 | `instagram` | Métricas por día, publicaciones del período (máx. 120), trials, comentarios que agendan |
 | `anuncios` | Meta Ads por creativo para una semana de lunes a domingo, con los números del bot |
-| `crm`, `persona`, `sugerencias` | El CRM completo, con nombres, identidades y línea de tiempo |
+| `crm`, `persona`, `sugerencias` | El CRM completo, con nombres, identidades y línea de tiempo, más asistencia y cierres |
+| `publicaciones`, `historias` | Todas las publicaciones o historias, con filtros por métrica, orden y páginas |
+| `audiencia` | Seguidores contra no seguidores por día, y demografía |
+| `ficha` | Una publicación, anuncio o creativo: retención, embudo hasta el cierre, anuncios y personas |
 | `esquema` | Todas las tablas con su `CREATE TABLE` y una guía de cada una |
 | `sql` | Cualquier `SELECT` sobre toda la base (máximo 2000 filas) |
 

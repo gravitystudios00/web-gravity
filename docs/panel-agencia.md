@@ -95,9 +95,48 @@ Toda unión se puede deshacer desde la ficha, con el botón "Separar".
 **Estado del lead** (calculado; el equipo puede fijarlo a mano):
 - **Flujo principal:** Nuevo → Conversando → Calificado (llegó a la fase de calificación) → Listo para agendar (etiquetas `quiere_agendar`/`listo_agendar`/`quiere_consulta`, o eligió horario en Calendly y no agendó) → **Agendado**.
 - **Después de la cita:** Cita realizada / No vino / Canceló.
-- **Cliente:** solo se marca a mano.
+- **Cliente:** si tiene un cierre cargado (o a mano).
+- **No cerró:** si el último resultado cargado es "No cerró".
 - **Cerrado:** modo cerrado o silencio, o la etiqueta `no_paciente`.
 - **Temperatura:** caliente si está lista para agendar o el quiz salió caliente; tibio si conversó en los últimos 7 días; frío el resto.
+
+## Asistencia y cierres (panel lateral de la persona)
+
+- **Citas:** cada una con **Vino / No vino / Sin marcar**. Se puede marcar desde 12 h antes de la cita.
+  - La marca manual gana sobre lo que dedujo el bot (`no_show`) y sobre la hora.
+  - Si la cita está solo en la ficha del bot, se crea la fila con `origen='panel'`.
+- **Aviso al bot:** si el Worker tiene `PANEL_ASISTENCIA_URL` y `PANEL_ASISTENCIA_SECRET`, al marcar una cita de Caro o Guille avisa al webhook de n8n (header `X-Panel-Secret`). Sin esas dos variables, queda solo en el panel.
+- **Resultado:** Cerró (tratamiento, monto y fecha), No cerró (motivo) o En proceso. Se pueden cargar varios. Tabla `crm_cierre`.
+- **Tratamientos:** la lista de cada cliente está en `clientes.config.tratamientos` y se edita con el botón "Tratamientos" del CRM. "Otro" deja escribir uno libre.
+- **Plata:** los ingresos van en `config.moneda_ventas` del cliente. ROAS y costo por cierre se calculan solo si la cuenta de anuncios está en la misma moneda.
+
+## Usuarios por cliente
+
+`panel_usuarios.cliente` (NULL = equipo). Un usuario de cliente ve solo su cliente, en el panel y en el conector. No puede:
+- ver la vista Agencia, la web ni el recurso;
+- reconstruir ni enlazar creativos;
+- usar `sql` ni `esquema` en el conector.
+
+Se invita con:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\cargar-claves-panel.ps1 -Pasos invitacion -Cliente caro
+```
+
+## Tablas con filtros y ficha del creativo
+
+- **Publicaciones, historias y anuncios:**
+  - orden por cualquier columna;
+  - filtros mínimo y máximo por métrica;
+  - búsqueda, columnas a elegir y CSV.
+
+  La API es `GET /api/agencia/publicaciones`, con `min_<métrica>`, `max_<métrica>` y `orden=campo:asc|desc`.
+- **Ficha** (`GET /api/agencia/ficha?tipo=publicacion|anuncio|creativo&id=`):
+  - KPIs contra la mediana de 90 días;
+  - curva de retención del anuncio (`ads_curva`) o, si no corrió como anuncio, el skip rate y el % visto del orgánico;
+  - embudo desde la impresión hasta el cierre;
+  - crecimiento de vistas;
+  - anuncios, personas que trajo y palabras comentadas.
 
 ## Comentarios que agendan (pestaña Instagram)
 

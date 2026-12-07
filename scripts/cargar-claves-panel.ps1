@@ -12,9 +12,11 @@
 # Para repetir solo algunos pasos:  -Pasos ingesta,ia,meta   (admin, ingesta, ia, meta)
 # Para sumar a alguien del equipo con su propia contraseña:  -Pasos invitacion  (se da de alta solo, con el prompt de docs\panel-alta-claude.md)
 #   o, cargando vos la contraseña:                            -Pasos usuario     (ADMIN_KEY_<NOMBRE>)
+# Para un cliente (ve solo sus datos, sin la vista Agencia ni la herramienta sql):
+#                                                             -Pasos invitacion -Cliente caro
 #   4. META_ADS_TOKEN     opcional: si ya lo tenés, lo pegás                   -> GitHub
 
-param([string[]]$Pasos = @('admin', 'ingesta', 'ia', 'meta'))
+param([string[]]$Pasos = @('admin', 'ingesta', 'ia', 'meta'), [string]$Cliente = '')
 # Con powershell -File la lista llega como un solo texto ("ingesta,ia,meta"): se separa acá.
 $Pasos = @($Pasos | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $ErrorActionPreference = 'Stop'
@@ -77,7 +79,11 @@ $bytes = New-Object byte[] 24
 [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
 $codigo = ([Convert]::ToBase64String($bytes)).Replace('+', '-').Replace('/', '_').TrimEnd('=')
 $hash = -join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($codigo)) | ForEach-Object { $_.ToString('x2') })
-npx.cmd wrangler d1 execute gravity-recurso --remote --command "INSERT INTO panel_invitaciones (hash, nombre, vence) VALUES ('$hash', '$nombre', datetime('now', '+72 hours'))" | Out-Null
+$Cliente = $Cliente.Trim().ToLower()
+if ($Cliente -and $Cliente -notmatch '^[a-z0-9_-]{2,30}$') { throw 'Cliente inválido: usá el slug (ej. caro).' }
+$valorCliente = if ($Cliente) { "'$Cliente'" } else { 'NULL' }
+if ($Cliente) { Write-Host "  Usuario del cliente ${Cliente}: va a ver solo sus datos." -ForegroundColor DarkGray }
+npx.cmd wrangler d1 execute gravity-recurso --remote --command "INSERT INTO panel_invitaciones (hash, nombre, vence, cliente) VALUES ('$hash', '$nombre', datetime('now', '+72 hours'), $valorCliente)" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'No se pudo guardar la invitación.' }
 Write-Host "  Invitación para ${nombre}: $codigo" -ForegroundColor Cyan
 Write-Host '  Mandásela junto con el prompt de alta (docs\panel-alta-claude.md). Sirve una sola vez.' -ForegroundColor DarkGray
