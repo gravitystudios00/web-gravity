@@ -60,6 +60,9 @@ const nombreCliente = (slug: string) => clientes.find((c) => c.slug === slug)?.n
 const clienteActual = () => clientes.find((x) => x.slug === estado.cliente);
 /** Moneda de la cuenta de anuncios y de las ventas del cliente. */
 const monedaAds = (slug?: string) => clientes.find((c) => c.slug === (slug || estado.cliente))?.moneda || 'USD';
+/** "1 USD = 3.912 COP (cotización del 07/12)" o "(manual)": cómo se pasó el gasto a la moneda de ventas. */
+const textoCambio = (c: any) =>
+  c ? `1 ${c.de} = ${num(c.tasa, c.tasa < 10 ? 2 : 0)} ${c.a} (${c.manual ? 'manual' : c.fecha ? `cotización del ${c.fecha.slice(8, 10)}/${c.fecha.slice(5, 7)}` : 'cotización del día'})` : '';
 const monedaVentas = (slug?: string) => clientes.find((c) => c.slug === (slug || estado.cliente))?.config?.moneda_ventas || monedaAds(slug);
 const segundos = (s: number | null | undefined) => (s == null ? '—' : `${num(s, s < 10 ? 1 : 0)} s`);
 
@@ -309,8 +312,8 @@ function kpis(r: any, serie: any[], slug: string) {
     ${conPlata ? tarjeta('Ingresos', plata(a.ingresos, mV), delta(a.ingresos, b.ingresos), undefined, a.ticket ? `Ticket medio ${plata(a.ticket, mV)}` : 'Monto de los tratamientos cerrados') : tarjeta('Citas hechas', num(a.asistieron), '', undefined, 'Todas las cuentas')}
     ${conPlata
       ? a.roas != null
-        ? tarjeta('Retorno (ROAS)', `${num(a.roas, 1)}×`, delta(a.roas, b.roas), undefined, `Costo por cierre ${plata(a.costo_cierre, mA)}`)
-        : tarjeta('Costo por cierre', plata(a.costo_cierre, mA), '', undefined, a.moneda_ads && a.moneda && a.moneda_ads !== a.moneda ? `Los anuncios están en ${a.moneda_ads} y las ventas en ${a.moneda}` : 'Gasto ÷ cierres del período')
+        ? tarjeta('Retorno (ROAS)', `${num(a.roas, 1)}×`, delta(a.roas, b.roas), undefined, `Costo por cierre ${plata(a.costo_cierre, mA)}${a.cambio ? ` · ${textoCambio(a.cambio)}` : ''}`)
+        : tarjeta('Costo por cierre', plata(a.costo_cierre, mA), '', undefined, a.moneda_ads && a.moneda && a.moneda_ads !== a.moneda && !a.cambio ? `Falta el tipo de cambio ${a.moneda_ads} → ${a.moneda} para el ROAS` : 'Gasto ÷ cierres del período')
       : ''}
   </div>`;
   return html;
@@ -879,7 +882,7 @@ async function vistaCrm(g: number) {
       ${sel('data-crm="asistencia"', f.asistencia, [['', 'Cualquier asistencia'], ['vino', 'Vinieron'], ['no_vino', 'No vinieron'], ['sin_marcar', 'Citas sin marcar']], 'Asistencia')}
       ${sel('data-crm="resultado"', f.resultado, [['', 'Cualquier resultado'], ['cerro', 'Cerraron'], ['no_cerro', 'No cerraron'], ['en_proceso', 'En proceso'], ['sin', 'Sin resultado']], 'Resultado')}
       ${sel('data-crm="orden"', f.orden, [['', 'Última actividad'], ['cita', 'Fecha de la cita'], ['monto', 'Monto cerrado'], ['creado', 'Más nuevos']], 'Orden')}
-      ${estado.cliente !== 'all' ? '<button type="button" class="boton" data-tratamientos>Tratamientos</button>' : ''}
+      ${estado.cliente !== 'all' ? '<button type="button" class="boton" data-tratamientos>Tratamientos y moneda</button>' : ''}
       ${r.sugerencias ? `<button type="button" class="boton-aviso" data-sugerencias>${num(r.sugerencias)} posibles duplicados</button>` : ''}
     </div>
   </div>
@@ -1013,7 +1016,7 @@ async function abrirPersona(id: number) {
             ${marcable ? `<div class="seg seg--mini" role="group" aria-label="Asistencia">${boton('asistio', 'Vino')}${boton('no_vino', 'No vino')}${boton('', 'Sin marcar')}</div>` : '<span class="sutil">Todavía no pasó</span>'}</li>`;
         })
         .join('')}</ul>${
-        !acceso.cliente && ['caro', 'guille'].includes(p.cliente) ? '<p class="sutil nota-bot">Si marcás "No vino" en una cita del bot, el bot le escribe para reprogramar (si la cita fue hace 3 días o menos).</p>' : ''
+        ['caro', 'guille'].includes(p.cliente) ? '<p class="sutil nota-bot">Al marcar "No vino" el bot le ofrece reprogramar: si la cita fue hoy o ayer, con su mensaje de siempre; si fue hace 2 o 3 días, solo si escribió en las últimas 24 h. Si no puede, deja una nota en Chatwoot.</p>' : ''
       }</div>`
     : '';
 
@@ -1121,10 +1124,20 @@ function abrirTratamientos() {
   const c = clienteActual();
   if (!c) return;
   abrirHoja();
-  hojaCuerpo.innerHTML = `<header class="ficha__head"><div><p class="sutil">${esc(c.nombre)}</p><h2>Tratamientos</h2>
+  const mA = monedaAds(c.slug);
+  const mV = monedaVentas(c.slug);
+  const cot = c.config.cambio?.por_usd?.[mV] ? c.config.cambio.por_usd[mV] / (c.config.cambio.por_usd[mA] || 1) : null;
+  const cambio =
+    mA !== mV
+      ? `<h4 class="sub">Tipo de cambio para el ROAS</h4>
+    <label class="cambio">1 ${esc(mA)} = <input name="cambio_manual" type="number" min="0" step="any" inputmode="decimal" value="${c.config.cambio_manual ?? ''}" placeholder="${cot ? num(cot, 0) : 'automático'}"> ${esc(mV)}</label>
+    <p class="sutil">Vacío = la cotización oficial del día${cot ? ` (${num(cot, 0)} el ${c.config.cambio.fecha.slice(8, 10)}/${c.config.cambio.fecha.slice(5, 7)})` : ''}. Poné un valor si la tarjeta paga otro dólar.</p>`
+      : '';
+  hojaCuerpo.innerHTML = `<header class="ficha__head"><div><p class="sutil">${esc(c.nombre)}</p><h2>Tratamientos y moneda</h2>
     <p class="sutil">La lista que aparece al cargar un cierre en el CRM. Uno por renglón. "Otro" deja escribir uno que no esté.</p></div></header>
-    <form class="bloque" data-form-tratamientos="${c.slug}"><textarea name="lista" rows="14">${esc((c.config.tratamientos || []).join('\n'))}</textarea>
-    <button type="submit" class="primario">Guardar lista</button></form>`;
+    <form class="bloque form-tratamientos" data-form-tratamientos="${c.slug}"><textarea name="lista" rows="14">${esc((c.config.tratamientos || []).join('\n'))}</textarea>
+    ${cambio}
+    <button type="submit" class="primario">Guardar</button></form>`;
 }
 
 /* --- Panel lateral: ficha de un creativo ------------------------------------------------- */
@@ -1217,7 +1230,7 @@ function htmlFicha(r: any) {
     <div><dt>Ingresos de los que llegaron</dt><dd>${plata(e.ingresos || null, mV)}</dd></div>
     <div><dt>Costo por cierre</dt><dd>${plata(e.costo_cierre, mA)}</dd></div>
     <div><dt>ROAS</dt><dd>${e.roas != null ? `${num(e.roas, 1)}×` : '—'}</dd></div>
-  </dl>${e.moneda_ads && e.moneda_ventas && e.moneda_ads !== e.moneda_ventas ? `<p class="sutil">Los anuncios están en ${esc(e.moneda_ads)} y las ventas en ${esc(e.moneda_ventas)}: no se calcula el retorno.</p>` : ''}`;
+  </dl>${e.cambio ? `<p class="sutil">ROAS con ${esc(textoCambio(e.cambio))}.</p>` : e.moneda_ads && e.moneda_ventas && e.moneda_ads !== e.moneda_ventas ? `<p class="sutil">Falta el tipo de cambio ${esc(e.moneda_ads)} → ${esc(e.moneda_ventas)}: no se calcula el retorno.</p>` : ''}`;
 
   // Retención: curva del anuncio (segundo a segundo) o, si no hay, lo que da Instagram del orgánico.
   const cu = r.curva;
@@ -1419,7 +1432,10 @@ root.addEventListener('click', async (e) => {
     const r = await accion(() => api('asistencia', {}, { cita_id: b.dataset.cita, cliente: b.dataset.citaCliente, valor }), b);
     if (!r) return;
     olvidar();
-    aviso(valor === 'no_vino' && r.aviso ? 'Marcado: no vino. El bot le escribe para reprogramar.' : valor ? `Marcado: ${ASIS[valor].toLowerCase()}.` : 'Asistencia sin marcar.');
+    // El texto lo arma el bot (qué hizo: le escribe, le escribió o dejó una nota). Si no se le pudo avisar, en rojo.
+    if (r.texto && r.aviso) aviso(r.texto);
+    else if (r.texto) aviso(`Quedó marcado en el panel. ${r.texto}`, 'mal');
+    else aviso(valor ? `Marcado: ${ASIS[valor].toLowerCase()}.` : 'Asistencia sin marcar.');
     return abrirPersona(personaAbierta);
   }
   if (b.dataset.editarCierre) {
@@ -1504,12 +1520,16 @@ root.addEventListener('submit', async (e) => {
   }
   if (form.dataset.formTratamientos) {
     e.preventDefault();
-    const lista = String(new FormData(form).get('lista') || '').split('\n').map((x) => x.trim()).filter(Boolean);
-    const r = await accion(() => api('tratamientos', {}, { cliente: form.dataset.formTratamientos, lista }), form.querySelector('button'));
-    if (!r) return;
+    const fd = new FormData(form);
+    const lista = String(fd.get('lista') || '').split('\n').map((x) => x.trim()).filter(Boolean);
     const c = clientes.find((x) => x.slug === form.dataset.formTratamientos);
-    if (c) c.config.tratamientos = r.lista;
-    aviso('Lista guardada.');
+    // Sin el campo (cliente que vende en la moneda de los anuncios) se deja el que había.
+    const cambio_manual = fd.has('cambio_manual') ? String(fd.get('cambio_manual') || '') : c?.config.cambio_manual ?? '';
+    const r = await accion(() => api('tratamientos', {}, { cliente: form.dataset.formTratamientos, lista, cambio_manual }), form.querySelector('button[type=submit]'));
+    if (!r) return;
+    if (c) Object.assign(c.config, { tratamientos: r.lista, cambio_manual: r.cambio_manual });
+    olvidar();
+    aviso('Guardado.');
     hoja.close();
   }
 });

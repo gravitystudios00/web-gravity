@@ -1,0 +1,263 @@
+{
+  "id": "botPanelAsist001",
+  "name": "Bots · Panel → asistencia",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all"
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "panel-asistencia",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Panel",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "5f0c2a8e-3b7d-4c1e-9a6f-2d8b7e4c1a90",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "panelAsistencia1",
+          "name": "Panel Asistencia"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Panel → asistencia: valida lo que manda el Worker del panel (worker/agencia.js, acción\n// \"asistencia\") y arma la lectura del contacto y de su cita en la base del bot.\n// Llega: { cliente, contacto, cita_id, inicio, valor: 'asistio' | 'no_vino' | null, usuario }.\nconst b = $input.first().json.body || {};\nconst q = (v) => (v == null ? 'NULL' : \"'\" + String(v).replace(/'/g, \"''\") + \"'\");\nconst NADA = 'SELECT NULL AS telefono WHERE false';\nconst error = (e) => [{ json: { error: e, sql: NADA } }];\n\nif (!['caro', 'guille'].includes(b.cliente)) return error('Cliente sin bot.');\nconst contacto = String(b.contacto || '').trim();\nif (!contacto || contacto.length > 80) return error('Falta el contacto.');\nconst valor = ['asistio', 'no_vino'].includes(b.valor) ? b.valor : null;\nconst id = /^\\d{1,18}$/.test(String(b.cita_id ?? '')) ? String(b.cita_id) : null;\n// El panel guarda las fechas en UTC sin zona (\"2026-12-01 15:00:00\").\nconst t = b.inicio ? new Date(/[zZ]|[+-]\\d\\d:?\\d\\d$/.test(b.inicio) ? b.inicio : String(b.inicio).replace(' ', 'T') + 'Z') : null;\nconst inicio = t && !isNaN(t) ? t.toISOString() : null;\nif (!id && !inicio) return error('Falta la cita.');\n\n// La cita: por id si es del bot; si no (cita que solo estaba en la ficha), la más cercana a ese\n// horario (12 h de margen).\nconst cerca = `abs(extract(epoch FROM x.inicio - ${q(inicio)}::timestamptz))`;\nconst sql = `SELECT k.telefono, k.nombre, k.conversacion_id, k.etiquetas, k.ultimo_cliente_at,\n  c.id AS cita_id, c.titulo, c.tipo, c.sede, c.estado, c.inicio, c.post_at, c.no_show_at\nFROM bot_contactos k\nLEFT JOIN LATERAL (\n  SELECT x.* FROM bot_citas x\n  WHERE x.cliente = k.cliente AND x.telefono = k.telefono AND ${id ? `x.id = ${id}` : `${cerca} < 43200`}\n  ORDER BY ${id ? 'x.id' : cerca} LIMIT 1\n) c ON true\nWHERE k.cliente = ${q(b.cliente)} AND k.telefono = ${q(contacto)}`;\n\nreturn [{ json: { cliente: b.cliente, contacto, valor, cita_id: id, inicio, usuario: String(b.usuario || 'El equipo').slice(0, 40), sql } }];\n"
+      },
+      "name": "Validar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}",
+        "options": {}
+      },
+      "name": "Leer contacto y cita",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        440,
+        300
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "pgBotGravity0001",
+          "name": "Postgres Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Panel → asistencia: decide qué hacer con la marca del panel (Vino / No vino / Sin marcar).\n// Sale una lista de tareas: \"sql\" (base del bot), \"chatwoot\" (etiquetas, nota o mensaje) y una\n// \"respuesta\" para el panel, con un texto que el panel le muestra a quien marcó.\n//\n// No vino, según cuándo fue la cita (en la hora del cliente):\n//   hoy o ayer, valoración: se le pone la etiqueta no_asistio y el bot de citas hace lo de siempre\n//     (\"dia_siguiente\"): al día siguiente a las 10 le ofrece reprogramar con su mensaje\n//     (\"ayer no alcanzamos a verte…\") o con la plantilla de Meta si pasaron 24 h. Si ese paso ya\n//     corrió sin la etiqueta, se vuelve a habilitar (post_at = NULL) y el bot escribe en minutos.\n//   hace 2 o 3 días, valoración: si escribió en las últimas 23 h, se le manda acá el mismo mensaje\n//     con el día correcto y vuelve al bot en el paso de los horarios. Si no, no se le escribe (la\n//     plantilla dice \"ayer\") y queda una nota para el equipo.\n//   más viejo, cancelada o que no es una valoración: etiqueta cita_no_asistio y nota.\n// Vino: etiqueta cita_asistio (y se saca no_asistio, si el bot todavía no escribió).\n// Sin marcar: se sacan las dos etiquetas de la marca.\nconst v = $('Validar').first().json;\nconst f = $input.first()?.json || {};\nconst fin = (r) => [...tareas, { destino: 'respuesta', ...r }].map((json) => ({ json }));\nconst tareas = [];\nif (v.error) return fin({ ok: false, error: v.error });\nif (!f.telefono) return fin({ ok: false, error: 'El contacto no está en la base del bot.' });\n\nconst C = {\n  caro: {\n    cuenta: 3, tz: -5, que: 'cita', con: 'la Dra. Carolina Alonso', vos: false,\n    pregunta: '¿Quieres que te busquemos otro horario?', otro: 'otro horario', botones: ['Sí, otro horario', 'No, gracias'],\n    // Lo mismo que hace el bot de citas para que vuelva al paso de los horarios.\n    fase: (s) => {\n      const MOD = { bogota: 'presencial_bogota', cajica: 'presencial_cajica', virtual: 'virtual' };\n      const nombreCita = String(s.titulo || '').replace(/^(✅\\s*|⚠️ SIN CONFIRMAR · )/, '').replace(/^virtual\\s*-\\s*/i, '').trim();\n      return `modalidad = COALESCE(NULLIF(modalidad, 'sin respuesta'), ${q(MOD[s.sede] || null)}),\n  nombre_completo = COALESCE(NULLIF(nombre_completo, 'sin respuesta'), ${q(nombreCita || null)})`;\n    },\n  },\n  guille: {\n    cuenta: 4, tz: -3, que: 'consulta', con: 'el Dr. Cienfuegos', vos: true,\n    pregunta: '¿Querés que te busquemos otro turno?', otro: 'otro turno', botones: ['Sí, otro turno', 'No, gracias'],\n    fase: (s) => {\n      const nombreCita = String(s.titulo || '').replace(/^(✅\\s*|⚠️ SIN CONFIRMAR · )/, '').replace(/^videollamada\\s*-\\s*/i, '').trim();\n      return `modalidad = COALESCE(NULLIF(modalidad, 'sin respuesta'), ${q(s.sede === 'online' ? 'online' : 'presencial')}),\n  ciudad = COALESCE(NULLIF(ciudad, 'sin respuesta'), ${q(s.sede === 'online' ? null : 'Río Cuarto')}),\n  cobertura = COALESCE(NULLIF(cobertura, 'sin respuesta'), 'particular'),\n  nombre_completo = COALESCE(NULLIF(nombre_completo, 'sin respuesta'), ${q(nombreCita || null)})`;\n    },\n  },\n}[v.cliente];\nconst ETQ = { vino: 'cita_asistio', marca: 'no_asistio', hecho: 'cita_no_asistio', confirmar: 'cita_por_confirmar', reactivar: 'reactivar_bot' };\n\nfunction q(x) {\n  return x == null ? 'NULL' : \"'\" + String(x).replace(/'/g, \"''\") + \"'\";\n}\nconst arr = (a) => `ARRAY[${a.map(q).join(', ')}]::text[]`;\nconst CW = `http://chatwoot-rails:3000/api/v1/accounts/${C.cuenta}/conversations/`;\nconst H = 3600 * 1000;\nconst local = (t) => new Date(new Date(t).getTime() + C.tz * H);\nconst dia = (t) => Math.floor(local(t).getTime() / (24 * H));\nconst DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];\nconst MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];\nconst inicio = f.inicio ? new Date(f.inicio).toISOString() : v.inicio;\nconst delDia = inicio ? ` del ${DIAS[local(inicio).getUTCDay()]} ${local(inicio).getUTCDate()} de ${MESES[local(inicio).getUTCMonth()]}` : '';\nconst nombre = f.nombre || '';\nconst quien = v.usuario;\n\nconst sql = (texto) => tareas.push({ destino: 'sql', sql: texto });\nconst chatwoot = (url, body) => tareas.push({ destino: 'chatwoot', cliente: v.cliente, url, body });\nconst cita = (cambios) => f.cita_id && sql(`UPDATE bot_citas SET ${cambios}, actualizado_at = now() WHERE id = ${Number(f.cita_id) | 0}`);\nconst contacto = (cambios) => sql(`UPDATE bot_contactos SET ${cambios}, actualizado_at = now()\nWHERE cliente = ${q(v.cliente)} AND telefono = ${q(f.telefono)}`);\nconst evento = (tipo, detalle) => sql(`INSERT INTO bot_eventos (cliente, telefono, tipo, detalle)\nVALUES (${q(v.cliente)}, ${q(f.telefono)}, ${q(tipo)}, ${q(JSON.stringify({ inicio, por: quien, origen: 'panel', ...detalle }))}::jsonb)`);\n// Igual que el bot: la base manda, y Chatwoot queda con las mismas etiquetas (más las \"soloCharla\").\nconst etiquetas = (agregar, sacar, soloCharla = []) => {\n  const antes = (f.etiquetas || []).slice().sort();\n  const nuevas = [...new Set([...antes, ...agregar])].filter((e) => !sacar.includes(e)).sort();\n  if (nuevas.join() === antes.join() && !soloCharla.length) return;\n  contacto(`etiquetas = ${arr(nuevas)}`);\n  if (f.conversacion_id) chatwoot(`${CW}${f.conversacion_id}/labels`, { labels: [...new Set([...nuevas, ...soloCharla])].sort() });\n};\nconst nota = (texto) => f.conversacion_id && chatwoot(`${CW}${f.conversacion_id}/messages`, { content: texto, message_type: 'outgoing', private: true });\n\nif (v.valor === 'asistio') {\n  etiquetas([ETQ.vino], [ETQ.marca, ETQ.hecho]);\n  if (f.no_show_at) cita('no_show_at = NULL');\n  nota(`✅ ${quien} marcó en el panel que vino a su ${C.que}${delDia}.`);\n  evento('panel_asistio', {});\n  return fin({ ok: true, accion: 'vino', texto: 'Marcado: vino. Quedó la etiqueta en Chatwoot.' });\n}\n\nif (!v.valor) {\n  etiquetas([], [ETQ.vino, ETQ.marca]);\n  evento('panel_asistencia_borrada', {});\n  return fin({ ok: true, accion: 'sin_marcar', texto: 'Asistencia sin marcar.' });\n}\n\n// No vino.\nif (f.no_show_at) {\n  etiquetas([], [ETQ.vino]);\n  return fin({ ok: true, accion: 'ya_avisado', texto: 'Marcado: no vino. El bot ya le había escrito para reprogramar.' });\n}\nconst ahora = Date.now();\nconst d = inicio ? dia(ahora) - dia(inicio) : null;\nconst valoracion = f.cita_id && f.tipo === 'valoracion' && f.estado !== 'cancelada';\n\nif (valoracion && d != null && d <= 1) {\n  etiquetas([ETQ.marca], [ETQ.vino]);\n  if (f.post_at) cita('post_at = NULL');\n  const cuando = d < 0 ? 'el día siguiente a la cita, a las 10' : d === 0 ? 'mañana a las 10' : local(ahora).getUTCHours() < 10 ? 'hoy a las 10' : 'en unos minutos';\n  nota(`📋 ${quien} marcó en el panel que no vino a su ${C.que}${delDia}. Le escribo ${cuando} para ofrecerle ${C.otro}.`);\n  evento('panel_no_vino', { escribe: cuando });\n  return fin({ ok: true, accion: 'bot', texto: `Marcado: no vino. El bot le escribe ${cuando} para reprogramar.` });\n}\n\nconst ventana = f.ultimo_cliente_at && ahora - new Date(f.ultimo_cliente_at).getTime() < 23 * H;\nif (valoracion && d <= 3 && ventana && f.conversacion_id) {\n  const cuandoFue = d === 2 ? 'anteayer' : `el ${DIAS[local(inicio).getUTCDay()]}`;\n  const texto = `Hola${nombre ? ` ${nombre}` : ''}, ${cuandoFue} no alcanzamos a verte en tu ${C.que} con ${C.con}. ${C.pregunta}`;\n  chatwoot(`${CW}${f.conversacion_id}/messages`, {\n    content: texto, message_type: 'outgoing', private: false,\n    content_type: 'input_select', content_attributes: { items: C.botones.map((x) => ({ title: x, value: x })) },\n  });\n  cita('no_show_at = now(), post_at = COALESCE(post_at, now())');\n  // Vuelve al bot en el paso de los horarios: si dice que sí, le ofrece horarios libres.\n  contacto(`modo = 'bot', fase = 5, acepta_valoracion = 'si', desvios = 0, seguimientos = 0,\n  horarios_ofrecidos = NULL, agenda_pref = NULL, ultimo_bot_at = now(),\n  ${C.fase(f)}`);\n  etiquetas([ETQ.hecho], [ETQ.marca, ETQ.confirmar, ETQ.vino], [ETQ.reactivar]);\n  nota(`🤖 ${quien} marcó en el panel que no vino a su ${C.que}${delDia}: le escribí para ofrecerle ${C.otro}.`);\n  evento('cita_no_asistio', { plantilla: null });\n  return fin({ ok: true, accion: 'mensaje', texto: 'Marcado: no vino. El bot le escribió para reprogramar.' });\n}\n\n// No se le escribe: queda la marca y una nota para el equipo.\nconst motivo = !f.cita_id\n  ? 'la cita no está en la agenda del bot'\n  : f.estado === 'cancelada'\n    ? 'la cita figuraba cancelada'\n    : f.tipo !== 'valoracion'\n      ? `no era una ${C.que} de valoración`\n      : d > 3\n        ? 'la cita fue hace más de 3 días'\n        : 'pasaron más de 24 h desde su último mensaje y la plantilla de WhatsApp dice \"ayer\"';\ncita('no_show_at = now(), post_at = COALESCE(post_at, now())');\netiquetas([ETQ.hecho], [ETQ.marca, ETQ.vino]);\nnota(`📋 ${quien} marcó en el panel que no vino a su ${C.que}${delDia}. No le escribí: ${motivo}. Si ${C.vos ? 'querés' : 'quieres'} reprogramar, ${C.vos ? 'escribile vos' : 'escríbele tú'}.`);\nevento('panel_no_vino', { motivo });\nreturn fin({ ok: true, accion: 'nota', texto: `Marcado: no vino. El bot no le escribió porque ${motivo}; quedó una nota en Chatwoot.` });\n"
+      },
+      "name": "Armar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ $json.destino === 'sql' ? 0 : $json.destino === 'chatwoot' ? ($json.cliente === 'caro' ? 1 : 2) : 3 }}"
+      },
+      "name": "¿Adónde?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}",
+        "options": {}
+      },
+      "name": "Postgres tareas",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1100,
+        100
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "pgBotGravity0001",
+          "name": "Postgres Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "Chatwoot Caro",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        260
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "cwBotCaro0000001",
+          "name": "Chatwoot Bot Caro"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "Chatwoot Guille",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        420
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "cwBotGuille00001",
+          "name": "Chatwoot Bot Guille"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: $json.ok, accion: $json.accion, texto: $json.texto, error: $json.error }) }}",
+        "options": {
+          "responseCode": "={{ $json.ok ? 200 : 400 }}"
+        }
+      },
+      "name": "Responder",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        580
+      ]
+    }
+  ],
+  "connections": {
+    "Panel": {
+      "main": [
+        [
+          {
+            "node": "Validar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar": {
+      "main": [
+        [
+          {
+            "node": "Leer contacto y cita",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leer contacto y cita": {
+      "main": [
+        [
+          {
+            "node": "Armar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Armar": {
+      "main": [
+        [
+          {
+            "node": "¿Adónde?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Adónde?": {
+      "main": [
+        [
+          {
+            "node": "Postgres tareas",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Chatwoot Caro",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Chatwoot Guille",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {}
+}

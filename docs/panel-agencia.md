@@ -105,10 +105,18 @@ Toda unión se puede deshacer desde la ficha, con el botón "Separar".
 - **Citas:** cada una con **Vino / No vino / Sin marcar**. Se puede marcar desde 12 h antes de la cita.
   - La marca manual gana sobre lo que dedujo el bot (`no_show`) y sobre la hora.
   - Si la cita está solo en la ficha del bot, se crea la fila con `origen='panel'`.
-- **Aviso al bot:** si el Worker tiene `PANEL_ASISTENCIA_URL` y `PANEL_ASISTENCIA_SECRET`, al marcar una cita de Caro o Guille avisa al webhook de n8n (header `X-Panel-Secret`). Sin esas dos variables, queda solo en el panel.
+- **Aviso al bot (Caro y Guille):** workflow "Bots · Panel → asistencia" de n8n, cuyo código está en `n8n/panel-asistencia/`.
+  - El Worker llama a `PANEL_ASISTENCIA_URL` con el header `X-Panel-Secret` (`PANEL_ASISTENCIA_SECRET`, igual a la credencial "Panel Asistencia" de n8n). Espera la respuesta y el panel muestra qué hizo el bot.
+  - **No vino, cita de hoy o de ayer:** etiqueta `no_asistio`. El bot de citas hace lo de siempre: el día siguiente a las 10 le ofrece reprogramar ("ayer no alcanzamos a verte…"), con la plantilla de Meta si pasaron 24 h.
+  - **No vino, cita de hace 2 o 3 días:** si escribió en las últimas 23 h, se le manda el mismo mensaje con el día correcto y vuelve al paso de los horarios. Si no, no se le escribe, porque la plantilla dice "ayer", y queda una nota privada en Chatwoot.
+  - **Más viejas, canceladas o fuera de la agenda del bot:** etiqueta `cita_no_asistio` y nota.
+  - **Vino:** etiqueta `cita_asistio`. **Sin marcar:** saca las dos.
+  - Para cambiarlo: editar `validar.js` o `armar.js`, correr `node n8n/panel-asistencia/generar.mjs` y desplegar con `desplegar.sh` en el servidor.
 - **Resultado:** Cerró (tratamiento, monto y fecha), No cerró (motivo) o En proceso. Se pueden cargar varios. Tabla `crm_cierre`.
 - **Tratamientos:** la lista de cada cliente está en `clientes.config.tratamientos` y se edita con el botón "Tratamientos" del CRM. "Otro" deja escribir uno libre.
-- **Plata:** los ingresos van en `config.moneda_ventas` del cliente. ROAS y costo por cierre se calculan solo si la cuenta de anuncios está en la misma moneda.
+- **Plata:** los ingresos van en `config.moneda_ventas` del cliente. El costo por cierre va en la moneda de los anuncios.
+  - Para el ROAS, el gasto se pasa a la moneda de ventas con `config.cambio_manual` ("1 USD = X", se carga en "Tratamientos y moneda").
+  - Si no hay tipo manual, se usa la cotización del día (`config.cambio`). La actualiza el cron diario desde open.er-api.com.
 
 ## Usuarios por cliente
 

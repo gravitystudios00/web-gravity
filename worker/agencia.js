@@ -29,7 +29,7 @@ import { empty, json, readJson } from './util.js';
 import { accesoPanel, altaUsuario } from './recurso/admin.js';
 import { ESTADOS, datosPersona, recalcularPersonas, separar, unir, sembrarWeb } from './crm.js';
 import { claveCreativo } from './ingesta.js';
-import { AGENDADOS, CALIFICADOS, NO_VINO, VINO, audiencia, ficha, historias, publicaciones } from './agencia-tablas.js';
+import { AGENDADOS, CALIFICADOS, NO_VINO, VINO, audiencia, ficha, historias, infoCambio, publicaciones, tasaCambio } from './agencia-tablas.js';
 
 const FECHA_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 const DIA_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -181,12 +181,14 @@ async function numeros(db, cliente, desde, hasta) {
     ...Array.from({ length: 15 }, () => [desde, hasta, ...c.args]).flat()
   );
   const agendados = r?.agendados || 0;
-  // La plata solo se compara si es de un cliente y la cuenta de anuncios está en la moneda de las ventas.
-  const cfg = cliente !== 'all' ? await una(db, "SELECT json_extract(config, '$.moneda_ventas') AS m FROM clientes WHERE slug = ?", cliente) : null;
-  const moneda = cfg?.m || null;
+  // La plata se compara por cliente: el gasto se pasa a la moneda de las ventas con el tipo de cambio.
+  const cfg = cliente !== 'all' ? await una(db, 'SELECT config, moneda FROM clientes WHERE slug = ?', cliente) : null;
+  const config = JSON.parse(cfg?.config || '{}');
+  const moneda = config.moneda_ventas || null;
+  const monedaAds = r?.moneda_ads || (r?.gasto ? cfg?.moneda : null) || null;
+  const tasa = tasaCambio(config, monedaAds, moneda);
   const cierres = r?.cierres || 0;
   const ingresos = cliente !== 'all' ? r?.ingresos || 0 : null;
-  const mismaMoneda = moneda && r?.moneda_ads === moneda;
   const conResultado = cierres + (r?.no_cerraron || 0);
   return {
     conversaciones: r?.conversaciones || 0,
@@ -201,9 +203,10 @@ async function numeros(db, cliente, desde, hasta) {
     ingresos,
     ticket: ingresos && cierres ? ingresos / cierres : null,
     moneda,
-    moneda_ads: r?.moneda_ads || null,
-    costo_cierre: mismaMoneda && r?.gasto && cierres ? r.gasto / cierres : null,
-    roas: mismaMoneda && r?.gasto && ingresos ? ingresos / r.gasto : null,
+    moneda_ads: monedaAds,
+    costo_cierre: r?.gasto && cierres ? r.gasto / cierres : null,
+    roas: tasa && r?.gasto && ingresos ? ingresos / (r.gasto * tasa) : null,
+    cambio: infoCambio(config, monedaAds, moneda),
     gasto: r?.gasto ?? null,
     costo_agendado: r?.gasto && agendados ? r.gasto / agendados : null,
     seguidores: r?.netos ?? null,
@@ -469,9 +472,9 @@ function semanaDe(lunes) {
 
 const EMBUDO_BOT = ['conversaciones', 'calificados', 'agendados', 'asistieron', 'cierres', 'ingresos'];
 
-/** Tasas y costos de un anuncio o de un creativo (suma de anuncios). monedaVentas: para ROAS y costo por cierre. */
-function metricasAds(g, monedaVentas) {
-  const misma = monedaVentas && g.moneda === monedaVentas;
+/** Tasas y costos de un anuncio o de un creativo (suma de anuncios). cfg: config del cliente (moneda de ventas y tipo de cambio, para el ROAS). */
+function metricasAds(g, cfg) {
+  const tasa = tasaCambio(cfg, g.moneda || cfg?.moneda_ads, cfg?.moneda_ventas);
   return {
     cpr: g.resultados ? g.gasto / g.resultados : null,
     hr: g.impresiones ? g.plays3s / g.impresiones : null,
@@ -486,8 +489,8 @@ function metricasAds(g, monedaVentas) {
     cpc: g.clics ? g.gasto / g.clics : null,
     costo_agendado: g.agendados && g.gasto ? g.gasto / g.agendados : null,
     costo_conversacion: g.conversaciones && g.gasto ? g.gasto / g.conversaciones : null,
-    costo_cierre: misma && g.cierres && g.gasto ? g.gasto / g.cierres : null,
-    roas: misma && g.ingresos && g.gasto ? g.ingresos / g.gasto : null,
+    costo_cierre: g.cierres && g.gasto ? g.gasto / g.cierres : null,
+    roas: tasa && g.ingresos && g.gasto ? g.ingresos / (g.gasto * tasa) : null,
   };
 }
 
@@ -533,10 +536,10 @@ async function filasSemana(db, cliente, { lunes, domingo }) {
     await db.batch([
       db.prepare(`SELECT id, cliente, titulo, clave, url, formato FROM creativos WHERE 1 = 1${porCliente(cliente).sql}`).bind(...porCliente(cliente).args),
       db.prepare(`SELECT * FROM ads_creativo WHERE 1 = 1${porCliente(cliente).sql}`).bind(...porCliente(cliente).args),
-      db.prepare("SELECT slug, json_extract(config, '$.moneda_ventas') AS m FROM clientes"),
+      db.prepare('SELECT slug, config, moneda FROM clientes'),
     ])
   ).map((r) => r.results);
-  const ventas = Object.fromEntries(creativosCfg.map((c) => [c.slug, c.m]));
+  const ventas = Object.fromEntries(creativosCfg.map((c) => [c.slug, { ...JSON.parse(c.config || '{}'), moneda_ads: c.moneda }]));
   const creativoDe = (cli, clave) => {
     const m = mapa.find((x) => x.cliente === cli && x.creativo_clave === clave);
     return creativos.find((k) => k.cliente === cli && (m ? k.id === m.creativo_id : k.clave === clave)) || null;
@@ -806,16 +809,21 @@ const hoyAr = () => new Date(Date.now() - 3 * 36e5).toISOString().slice(0, 10);
  * Aviso al bot cuando se marca la asistencia en el panel (workflow de n8n "Panel → asistencia").
  * Solo si están PANEL_ASISTENCIA_URL y PANEL_ASISTENCIA_SECRET; el bot decide si manda el mensaje para reprogramar.
  */
+/** Le avisa al bot la asistencia marcada. Devuelve { ok, accion, texto } o { ok: false, error }. */
 async function avisarBot(env, datos) {
   try {
     const r = await fetch(env.PANEL_ASISTENCIA_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Panel-Secret': env.PANEL_ASISTENCIA_SECRET },
       body: JSON.stringify(datos),
+      signal: AbortSignal.timeout(15000),
     });
-    if (!r.ok) console.log('aviso asistencia', r.status, (await r.text()).slice(0, 200));
+    const d = await r.json().catch(() => null);
+    if (!r.ok) console.log('aviso asistencia', r.status, JSON.stringify(d).slice(0, 200));
+    return d && typeof d === 'object' ? { ...d, ok: r.ok && d.ok !== false } : { ok: false, error: `El bot no respondió bien (${r.status}).` };
   } catch (e) {
     console.log('aviso asistencia', e?.message || e);
+    return { ok: false, error: 'No se pudo avisar al bot (quedó marcado solo en el panel).' };
   }
 }
 
@@ -882,17 +890,17 @@ async function acciones(ruta, request, env, ctx, acceso = { usuario: null, clien
       cli, citaId, cita.contacto || ''
     );
     await recalcularPersonas(db, pids.map((x) => x.persona_id));
-    // Aviso al bot (Caro y Guille): "No vino" pone la etiqueta y manda el mensaje para reprogramar; "Vino", la etiqueta.
-    let aviso = false;
-    if (valor && valor !== cita.asistencia && cita.contacto && cita.origen !== 'calendly' && env.PANEL_ASISTENCIA_URL && env.PANEL_ASISTENCIA_SECRET) {
-      ctx.waitUntil(
-        avisarBot(env, {
-          cliente: cli, contacto: cita.contacto, cita_id: cita.origen === 'panel' ? null : cita.id, inicio: cita.inicio, valor, usuario: acceso.usuario,
-        })
-      );
-      aviso = true;
+    // Aviso al bot (Caro y Guille), workflow "Bots · Panel → asistencia" de n8n (n8n/panel-asistencia/):
+    // "No vino" le ofrece reprogramar (o deja una nota si no se puede), "Vino" y "Sin marcar" cambian
+    // las etiquetas. Se espera la respuesta para mostrar en el panel qué hizo el bot.
+    let aviso = null;
+    const conBot = ['caro', 'guille'].includes(cli) && cita.contacto && cita.origen !== 'calendly';
+    if (conBot && valor !== (cita.asistencia || null) && env.PANEL_ASISTENCIA_URL && env.PANEL_ASISTENCIA_SECRET) {
+      aviso = await avisarBot(env, {
+        cliente: cli, contacto: cita.contacto, cita_id: cita.origen === 'panel' ? null : cita.id, inicio: cita.inicio, valor, usuario: acceso.usuario,
+      });
     }
-    return json({ ok: true, aviso });
+    return json({ ok: true, aviso: !!aviso?.ok, accion: aviso?.accion || null, texto: aviso?.texto || aviso?.error || null });
   }
   if (ruta === 'cierre') {
     const per = await una(db, 'SELECT id, cliente, unida_a FROM crm_persona WHERE id = ?', num(body.persona_id));
@@ -946,8 +954,14 @@ async function acciones(ruta, request, env, ctx, acceso = { usuario: null, clien
     if (!propia(cli)) return prohibido();
     const lista = [...new Set((Array.isArray(body.lista) ? body.lista : []).map((x) => texto(x, 60)).filter(Boolean))].slice(0, 60);
     if (!lista.length) return json({ error: 'La lista está vacía.' }, 400);
-    await db.prepare("UPDATE clientes SET config = json_set(config, '$.tratamientos', json(?)) WHERE slug = ?").bind(JSON.stringify(lista), cli).run();
-    return json({ ok: true, lista });
+    // Tipo de cambio manual para el ROAS ("1 USD = X" en la moneda de ventas). Vacío = la cotización del día.
+    const cambio = body.cambio_manual === '' || body.cambio_manual == null ? null : Number(body.cambio_manual);
+    if (cambio !== null && !(cambio > 0 && cambio < 1e7)) return json({ error: 'El tipo de cambio no es válido.' }, 400);
+    await db
+      .prepare("UPDATE clientes SET config = json_set(COALESCE(config, '{}'), '$.tratamientos', json(?), '$.cambio_manual', ?) WHERE slug = ?")
+      .bind(JSON.stringify(lista), cambio, cli)
+      .run();
+    return json({ ok: true, lista, cambio_manual: cambio });
   }
   if (ruta === 'estado') {
     const id = num(body.id);

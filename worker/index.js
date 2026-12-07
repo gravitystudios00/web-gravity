@@ -38,6 +38,7 @@ import { recibirEventos, identificar, vidDe, limpiar } from './tracking.js';
 import { panel } from './panel.js';
 import { ingesta } from './ingesta.js';
 import { agencia } from './agencia.js';
+import { actualizarCambio } from './agencia-tablas.js';
 import { mcp, limpiarMcp } from './mcp.js';
 
 const TAGS = {
@@ -75,6 +76,8 @@ export default {
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(limpiar(env));
     if (env.DB) ctx.waitUntil(limpiarMcp(env).catch((e) => console.log('limpiarMcp', e)));
+    // Cotización del dólar para el ROAS de los clientes que venden en otra moneda.
+    if (env.DB) ctx.waitUntil(actualizarCambio(env.DB).catch((e) => console.log('actualizarCambio', e)));
   },
 };
 

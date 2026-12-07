@@ -234,6 +234,44 @@ const mediana = (v) => {
 };
 
 /** Segundo de cada punto de video_play_curve_actions de Meta: 0 a 15 de a uno, después tramos. */
+/**
+ * Cuántas unidades de la moneda de ventas vale 1 de la moneda de los anuncios, para el ROAS.
+ * Primero el tipo de cambio manual del cliente (config.cambio_manual, "1 USD = X"); si no, la
+ * cotización del día (config.cambio.por_usd, la actualiza el cron con actualizarCambio).
+ */
+export function tasaCambio(config, de, a) {
+  if (!de || !a) return null;
+  if (de === a) return 1;
+  const manual = Number(config?.cambio_manual);
+  if (manual > 0) return manual;
+  const p = config?.cambio?.por_usd || {};
+  return p[de] > 0 && p[a] > 0 ? p[a] / p[de] : null;
+}
+/** Cómo se pasó la plata a la moneda de ventas (para mostrarlo al lado del ROAS). */
+export function infoCambio(config, de, a) {
+  const tasa = tasaCambio(config, de, a);
+  if (!tasa || tasa === 1) return null;
+  return { de, a, tasa, manual: Number(config?.cambio_manual) > 0, fecha: Number(config?.cambio_manual) > 0 ? null : config?.cambio?.fecha || null };
+}
+
+/** Cron diario: cotización del dólar (open.er-api.com, sin clave) en el config de cada cliente con moneda de ventas. */
+export async function actualizarCambio(db) {
+  const r = await fetch('https://open.er-api.com/v6/latest/USD', { signal: AbortSignal.timeout(10000) });
+  const d = await r.json().catch(() => null);
+  if (!r.ok || d?.result !== 'success' || !d.rates) throw new Error('cotización ' + r.status);
+  const clientes = (await db.prepare("SELECT slug, moneda, json_extract(config, '$.moneda_ventas') AS mv FROM clientes").all()).results;
+  const fecha = new Date().toISOString().slice(0, 10);
+  const stmts = [];
+  for (const c of clientes) {
+    const monedas = [...new Set(['USD', c.moneda, c.mv].filter((m) => /^[A-Z]{3}$/.test(m || '') && d.rates[m] > 0))];
+    if (!c.mv || monedas.length < 2) continue;
+    const cambio = { fecha, fuente: 'open.er-api.com', por_usd: Object.fromEntries(monedas.map((m) => [m, d.rates[m]])) };
+    stmts.push(db.prepare("UPDATE clientes SET config = json_set(COALESCE(config, '{}'), '$.cambio', json(?)) WHERE slug = ?").bind(JSON.stringify(cambio), c.slug));
+  }
+  if (stmts.length) await db.batch(stmts);
+  return stmts.length;
+}
+
 export const TRAMOS_CURVA = [...Array.from({ length: 16 }, (_, i) => i), 20, 25, 30, 40, 50, 60];
 
 const SELECT_PUB = `SELECT p.*, ${['ret_pct', 'tasa_interaccion', 'tasa_guardado', 'tasa_compartido', 'tasa_comentario', 'comentarios_bot']
@@ -344,7 +382,7 @@ export async function ficha(db, cliente, p) {
            FROM k GROUP BY palabra ORDER BY personas DESC LIMIT 20`
         )
         .bind(cli, M),
-      db.prepare('SELECT config FROM clientes WHERE slug = ?').bind(cli),
+      db.prepare('SELECT config, moneda FROM clientes WHERE slug = ?').bind(cli),
     ])
   ).map((r) => r.results);
 
@@ -397,6 +435,7 @@ export async function ficha(db, cliente, p) {
   }
 
   const config = JSON.parse(cfg[0]?.config || '{}');
+  const cfgCliente = cfg[0];
   const anuncios = adsTot.map((a) => {
     const b = botAds.find((x) => x.anuncio_id === a.ad_id) || {};
     const d = adsDatos.find((x) => x.ad_id === a.ad_id) || {};
@@ -434,7 +473,8 @@ export async function ficha(db, cliente, p) {
     {}
   );
   const moneda = anuncios.find((a) => a.moneda)?.moneda || null;
-  const mismaMoneda = moneda && config.moneda_ventas && moneda === config.moneda_ventas;
+  const monedaAds = moneda || cfgCliente?.moneda || null;
+  const tasa = tasaCambio(config, monedaAds, config.moneda_ventas);
   return {
     tipo,
     id,
@@ -471,10 +511,11 @@ export async function ficha(db, cliente, p) {
       cierres: e.cierres || 0,
       ingresos: e.ingresos || 0,
       gasto: tot.gasto || 0,
-      moneda_ads: moneda,
+      moneda_ads: monedaAds,
       moneda_ventas: config.moneda_ventas || null,
-      costo_cierre: tot.gasto && e.cierres && mismaMoneda ? tot.gasto / e.cierres : null,
-      roas: tot.gasto && e.ingresos && mismaMoneda ? e.ingresos / tot.gasto : null,
+      costo_cierre: tot.gasto && e.cierres ? tot.gasto / e.cierres : null,
+      roas: tot.gasto && e.ingresos && tasa ? e.ingresos / (tot.gasto * tasa) : null,
+      cambio: infoCambio(config, monedaAds, config.moneda_ventas),
     },
   };
 }
