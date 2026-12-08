@@ -322,6 +322,147 @@ export async function datosPersona(db, id) {
   return { p, ids, bot, citas, web };
 }
 
+/* --- Atribución: qué anuncio trajo a la persona ------------------------------------- */
+
+const ATRIB = ['anuncio_id', 'nombre', 'campana', 'conjunto', 'origen', 'pagina', 'fecha'];
+export const SIN_PARAMETROS = 'Meta (sin parámetros)';
+
+/** Nombre de anuncio para comparar: minúsculas, un solo espacio, sin " - Copia". */
+const normAd = (s) =>
+  String(s || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/(\s*[-–]\s*copia(\s*\d+)?)+\s*$/i, '')
+    .trim();
+
+const diaMas = (dia, n) => new Date(Date.parse(dia + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+
+/**
+ * Anuncio de Meta para una visita paga sin ad_id: utm_content es {{ad.name}}
+ * cortado a 100 caracteres, así que se busca por prefijo. Con varios candidatos
+ * (el mismo anuncio duplicado en otro conjunto) desempatan el conjunto
+ * (utm_term), la campaña (utm_campaign), que haya tenido gasto ese día y el gasto.
+ */
+function anuncioPorNombre(catalogo, s) {
+  const c = normAd(s.utm_content);
+  if (c.length < 6) return null;
+  let cand = catalogo.filter((a) => normAd(a.nombre).startsWith(c));
+  if (!cand.length) return null;
+  const preferir = (f) => {
+    const x = cand.filter(f);
+    if (x.length) cand = x;
+  };
+  const conj = normAd(s.utm_term);
+  const camp = normAd(s.utm_campaign);
+  if (conj) preferir((a) => normAd(a.conjunto) === conj);
+  if (camp) preferir((a) => normAd(a.campana) === camp);
+  const dia = String(s.inicio || '').slice(0, 10);
+  if (dia) preferir((a) => a.desde && a.desde <= diaMas(dia, 1) && a.hasta >= diaMas(dia, -1));
+  return cand.sort((a, b) => (b.gasto || 0) - (a.gasto || 0))[0];
+}
+
+/**
+ * Atribución de cada persona (Map pid → {anuncio_id, nombre, campana, conjunto, origen, pagina, fecha}):
+ *  1. bot: el anuncio de Click to WhatsApp del primer contacto que lo tenga (exacto).
+ *  2. web: la visita paga más vieja (utm_medium = 'paid' o ad_id) de cualquiera de sus navegadores;
+ *     se pasa al anuncio por ad_id o por nombre. Si no hay match queda el utm_content.
+ *  3. web: llegó de Meta con fbclid y sin parámetros → "Meta (sin parámetros)".
+ * Lee el catálogo de anuncios solo si hace falta (una consulta).
+ */
+async function atribuciones(db, personas, bots, pagos) {
+  const res = new Map();
+  const porBot = new Map();
+  for (const b of bots) {
+    if (!b.anuncio_id) continue;
+    const prev = porBot.get(b.pid);
+    if (!prev || String(b.creado || '') < String(prev.creado || '')) porBot.set(b.pid, b);
+  }
+  const porWeb = new Map();
+  for (const s of [...pagos].sort((a, b) => String(a.inicio).localeCompare(String(b.inicio)))) {
+    const pago = s.utm_medium === 'paid' || s.ad_id;
+    const prev = porWeb.get(s.pid);
+    // La visita paga más vieja; la de Meta sin parámetros solo si no hay ninguna paga.
+    if (!prev || (pago && !(prev.utm_medium === 'paid' || prev.ad_id))) porWeb.set(s.pid, s);
+  }
+  const webs = personas.filter((p) => !porBot.has(p.id) && porWeb.has(p.id)).map((p) => porWeb.get(p.id));
+  const ids = [...new Set([...porBot.values()].map((b) => b.anuncio_id).concat(webs.map((s) => s.ad_id)).filter(Boolean))];
+  const nombres = webs.some((s) => !s.ad_id && s.utm_content);
+  const clis = [...new Set(personas.filter((p) => porWeb.has(p.id)).map((p) => p.cliente))];
+  let catalogo = [];
+  if (ids.length || nombres)
+    catalogo = await todas(
+      db,
+      `WITH a AS (SELECT ad_id, cliente, MAX(nombre) AS nombre, MAX(campana) AS campana, MAX(conjunto) AS conjunto,
+           MIN(CASE WHEN gasto > 0 THEN fecha END) AS desde, MAX(CASE WHEN gasto > 0 THEN fecha END) AS hasta, SUM(gasto) AS gasto
+         FROM ads_dia WHERE ad_id IN (SELECT value FROM json_each(?)) OR (? AND cliente IN (SELECT value FROM json_each(?)))
+         GROUP BY ad_id)
+       SELECT * FROM a
+       UNION ALL
+       SELECT ad_id, cliente, nombre, NULL, NULL, NULL, NULL, 0 FROM ads_anuncio n
+       WHERE (ad_id IN (SELECT value FROM json_each(?)) OR (? AND cliente IN (SELECT value FROM json_each(?))))
+         AND NOT EXISTS (SELECT 1 FROM a WHERE a.ad_id = n.ad_id)`,
+      J(ids), nombres ? 1 : 0, J(clis), J(ids), nombres ? 1 : 0, J(clis)
+    );
+  const porId = new Map(catalogo.map((a) => [a.ad_id, a]));
+
+  for (const p of personas) {
+    const b = porBot.get(p.id);
+    if (b) {
+      const a = porId.get(b.anuncio_id) || {};
+      res.set(p.id, {
+        anuncio_id: b.anuncio_id,
+        nombre: b.ba_nombre || a.nombre || (b.anuncio_texto ? String(b.anuncio_texto).slice(0, 60) : null),
+        campana: b.ba_campana || a.campana || null,
+        conjunto: a.conjunto || null,
+        origen: 'bot',
+        pagina: null,
+        fecha: b.creado || null,
+      });
+      continue;
+    }
+    const s = porWeb.get(p.id);
+    if (!s) continue;
+    const pago = s.utm_medium === 'paid' || s.ad_id;
+    const a = s.ad_id
+      ? porId.get(s.ad_id) || null
+      : pago
+        ? anuncioPorNombre(catalogo.filter((x) => x.cliente === p.cliente), s)
+        : null;
+    res.set(p.id, {
+      anuncio_id: s.ad_id || a?.ad_id || null,
+      nombre: a?.nombre || s.utm_content || (pago ? s.utm_campaign : SIN_PARAMETROS) || null,
+      campana: a?.campana || s.utm_campaign || null,
+      conjunto: a?.conjunto || s.utm_term || null,
+      origen: 'web',
+      pagina: s.pagina_entrada || null,
+      fecha: s.inicio || null,
+    });
+  }
+  return res;
+}
+
+/**
+ * Atribución pendiente (cada 30 minutos con la unificación y al llegar anuncios):
+ *  - personas que nunca se calcularon (anuncio_origen NULL; '' = calculada y sin anuncio);
+ *  - personas web de los últimos 45 días con el nombre del anuncio pero sin ad_id, por si ya llegó a ads_dia.
+ * Hasta 1200 por llamada (la primera vez, todo el CRM).
+ */
+export async function atribuirPendientes(db) {
+  const ids = (
+    await todas(
+      db,
+      `SELECT id FROM crm_persona WHERE anuncio_origen IS NULL AND unida_a IS NULL
+       UNION
+       SELECT id FROM crm_persona WHERE anuncio_origen = 'web' AND anuncio_id IS NULL AND unida_a IS NULL
+         AND anuncio_nombre <> ? AND anuncio_fecha >= datetime('now', '-45 days')
+       LIMIT 1200`,
+      SIN_PARAMETROS
+    )
+  ).map((r) => r.id);
+  if (ids.length) await recalcularPersonas(db, ids);
+  return ids.length;
+}
+
 /**
  * Recalcula estado, temperatura, nombre y última actividad de varias personas
  * con pocas consultas (todo en un db.batch) y guarda el resultado en otro.
@@ -333,12 +474,13 @@ export async function recalcularPersonas(db, ids) {
 
 async function recalcularTanda(db, ids) {
   const L = J(ids);
-  const [personas, bots, citas, webs, horarios, clientes, cierres] = (
+  const [personas, bots, citas, webs, horarios, clientes, cierres, pagos] = (
     await db.batch([
       db.prepare('SELECT * FROM crm_persona WHERE id IN (SELECT value FROM json_each(?))').bind(L),
       db
         .prepare(
-          `SELECT i.persona_id AS pid, b.* FROM crm_identidad i JOIN bot_contacto b ON b.cliente = i.cliente AND b.contacto = i.valor
+          `SELECT i.persona_id AS pid, b.*, x.nombre AS ba_nombre, x.campana AS ba_campana FROM crm_identidad i
+             JOIN bot_contacto b ON b.cliente = i.cliente AND b.contacto = i.valor LEFT JOIN bot_anuncio x ON x.anuncio_id = b.anuncio_id
            WHERE i.tipo = 'bot' AND i.persona_id IN (SELECT value FROM json_each(?))`
         )
         .bind(L),
@@ -372,10 +514,21 @@ async function recalcularTanda(db, ids) {
            WHERE COALESCE(p.unida_a, p.id) IN (SELECT value FROM json_each(?))`
         )
         .bind(L),
+      // Visitas pagas de la web (de todos los navegadores de la persona), para saber qué anuncio la trajo.
+      db
+        .prepare(
+          `SELECT i.persona_id AS pid, s.inicio, s.pagina_entrada, s.utm_source, s.utm_medium, s.utm_campaign, s.utm_term,
+             s.utm_content, s.ad_id
+           FROM crm_identidad i JOIN visitantes v ON v.persona_id = CAST(i.valor AS INTEGER) JOIN sesiones s ON s.vid = v.vid
+           WHERE i.tipo = 'web' AND i.persona_id IN (SELECT value FROM json_each(?))
+             AND (s.utm_medium = 'paid' OR s.ad_id IS NOT NULL OR (s.utm_source = 'meta' AND COALESCE(s.utm_medium, '') = ''))`
+        )
+        .bind(L),
     ])
   ).map((r) => r.results);
   const cfgs = new Map(clientes.map((c) => [c.slug, JSON.parse(c.config || '{}')]));
   const de = (lista, pid) => lista.filter((x) => x.pid === pid);
+  const atrib = await atribuciones(db, personas, bots, pagos);
   const t = ahora();
   const stmts = [];
   for (const p of personas) {
@@ -432,8 +585,12 @@ async function recalcularTanda(db, ids) {
       p.nombre || bot.find((b) => b.nombre)?.nombre || web.find((w) => w.nombre)?.nombre || cs.find((c) => c.nombre)?.nombre || null;
     stmts.push(
       db
-        .prepare('UPDATE crm_persona SET estado = ?, temperatura = ?, nombre = ?, ultima_actividad = ? WHERE id = ?')
-        .bind(estado, temperatura, nombre, actividad, p.id)
+        .prepare(
+          `UPDATE crm_persona SET estado = ?, temperatura = ?, nombre = ?, ultima_actividad = ?, anuncio_id = ?, anuncio_nombre = ?,
+             anuncio_campana = ?, anuncio_conjunto = ?, anuncio_origen = ?, anuncio_pagina = ?, anuncio_fecha = ? WHERE id = ?`
+        )
+        // Sin anuncio: origen '' (calculada), para no volver a buscarla en atribuirPendientes.
+        .bind(estado, temperatura, nombre, actividad, ...ATRIB.map((k) => atrib.get(p.id)?.[k] ?? (k === 'origen' ? '' : null)), p.id)
     );
   }
   await enTandas(db, stmts);

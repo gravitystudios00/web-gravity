@@ -330,7 +330,7 @@ export async function ficha(db, cliente, p) {
   const M = J(medias);
   const A = J(ads);
 
-  const [pubs, serie, adsTot, adsDias, curvas, adsDatos, botAds, trials, palabras, cfg] = (
+  const [pubs, serie, adsTot, adsDias, curvas, adsDatos, botAds, trials, palabras, cfg, webAds] = (
     await db.batch([
       db.prepare(`${SELECT_PUB} WHERE p.id IN (SELECT value FROM json_each(?)) ORDER BY p.fecha`).bind(M),
       db.prepare('SELECT * FROM publicacion_dia WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id, fecha').bind(M),
@@ -383,6 +383,12 @@ export async function ficha(db, cliente, p) {
         )
         .bind(cli, M),
       db.prepare('SELECT config, moneda FROM clientes WHERE slug = ?').bind(cli),
+      // Personas que entraron a la web desde cada anuncio (atribución en crm_persona).
+      db
+        .prepare(
+          'SELECT anuncio_id, COUNT(*) AS web FROM crm_persona WHERE cliente = ? AND unida_a IS NULL AND anuncio_origen = ? AND anuncio_id IN (SELECT value FROM json_each(?)) GROUP BY anuncio_id'
+        )
+        .bind(cli, 'web', A),
     ])
   ).map((r) => r.results);
 
@@ -394,6 +400,9 @@ export async function ficha(db, cliente, p) {
       UNION
       SELECT i.persona_id FROM bot_contacto b JOIN crm_identidad i ON i.cliente = b.cliente AND i.tipo = 'bot' AND i.valor = b.contacto
         WHERE b.cliente = ? AND b.anuncio_id IN (SELECT value FROM json_each(?))
+      UNION
+      -- Entraron a la web desde el anuncio (atribución precalculada en crm_persona).
+      SELECT id FROM crm_persona WHERE cliente = ? AND anuncio_id IN (SELECT value FROM json_each(?))
     ), per AS (SELECT DISTINCT COALESCE(x.unida_a, x.id) AS pid FROM ids JOIN crm_persona x ON x.id = ids.pid)`;
   const CIERRES_DE = `FROM crm_cierre z JOIN crm_persona zp ON zp.id = z.persona_id WHERE COALESCE(zp.unida_a, zp.id)`;
   const [embudoR, personas] = (
@@ -401,6 +410,7 @@ export async function ficha(db, cliente, p) {
       db
         .prepare(
           `${idsSql} SELECT COUNT(*) AS personas,
+             SUM(p.anuncio_origen = 'web' AND p.anuncio_id IN (SELECT value FROM json_each(?))) AS web,
              SUM(COALESCE(p.estado_manual, p.estado) IN ${CALIFICADOS}) AS calificados,
              SUM(COALESCE(p.estado_manual, p.estado) IN ${AGENDADOS}) AS agendados,
              SUM(COALESCE(p.estado_manual, p.estado) IN ${VINIERON}) AS asistieron,
@@ -408,15 +418,15 @@ export async function ficha(db, cliente, p) {
              (SELECT SUM(z.monto) ${CIERRES_DE} IN (SELECT pid FROM per) AND z.resultado = 'cerro') AS ingresos
            FROM per JOIN crm_persona p ON p.id = per.pid`
         )
-        .bind(cli, M, cli, A),
+        .bind(cli, M, cli, A, cli, A, A),
       db
         .prepare(
-          `${idsSql} SELECT p.id, p.nombre, COALESCE(p.estado_manual, p.estado) AS estado, p.ultima_actividad,
+          `${idsSql} SELECT p.id, p.nombre, COALESCE(p.estado_manual, p.estado) AS estado, p.ultima_actividad, p.anuncio_origen,
              (SELECT group_concat(z.tratamiento, ', ') ${CIERRES_DE} = p.id AND z.resultado = 'cerro') AS tratamientos,
              (SELECT SUM(z.monto) ${CIERRES_DE} = p.id AND z.resultado = 'cerro') AS monto
            FROM per JOIN crm_persona p ON p.id = per.pid ORDER BY (monto IS NULL), p.ultima_actividad DESC LIMIT 60`
         )
-        .bind(cli, M, cli, A),
+        .bind(cli, M, cli, A, cli, A),
     ])
   ).map((r) => r.results);
 
@@ -438,10 +448,12 @@ export async function ficha(db, cliente, p) {
   const cfgCliente = cfg[0];
   const anuncios = adsTot.map((a) => {
     const b = botAds.find((x) => x.anuncio_id === a.ad_id) || {};
+    const w = webAds.find((x) => x.anuncio_id === a.ad_id);
     const d = adsDatos.find((x) => x.ad_id === a.ad_id) || {};
     return {
       ...a,
       ...b,
+      web: w?.web || 0,
       ig_media_id: d.ig_media_id || null,
       permalink: d.permalink || null,
       texto: d.texto || null,
@@ -504,6 +516,7 @@ export async function ficha(db, cliente, p) {
       clics: tot.clics || null,
       vistas: pubs.reduce((s, x) => s + (x.vistas || 0), 0) || null,
       personas: e.personas || 0,
+      web: e.web || 0,
       conversaciones_ads: tot.conversaciones || 0,
       calificados: e.calificados || 0,
       agendados: e.agendados || 0,

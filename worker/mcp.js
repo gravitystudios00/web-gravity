@@ -371,7 +371,7 @@ const HERRAMIENTAS = [
     name: 'crm',
     title: 'CRM: lista de personas',
     description:
-      'Personas del CRM unificado (una persona = un perfil con todos sus canales), de a 100, ordenadas por última actividad: id, cliente, nombre, estado, temperatura (caliente/tibio/frio), nota, identidades (bot:<contacto>, tel:, igu:<usuario IG>, email:, cw:, web:, cita:), anuncio de origen y fase máxima del bot. Trae también el total, el conteo por estado y cuántos posibles duplicados hay. Estados: nuevo, conversando, calificado, listo (listo para agendar), agendado, cita_realizada, no_vino, cancelo, cliente, cerrado.',
+      'Personas del CRM unificado (una persona = un perfil con todos sus canales), de a 100, ordenadas por última actividad: id, cliente, nombre, estado, temperatura (caliente/tibio/frio), nota, identidades (bot:<contacto>, tel:, igu:<usuario IG>, email:, cw:, web:, cita:), anuncio que la trajo (anuncio, anuncio_id de Meta y anuncio_origen: bot = Click to WhatsApp, web = primer clic pago a la web; "Meta (sin parámetros)" si llegó de Meta sin UTM) y fase máxima del bot. Trae también el total, el conteo por estado y cuántos posibles duplicados hay. Estados: nuevo, conversando, calificado, listo (listo para agendar), agendado, cita_realizada, no_vino, cancelo, cliente, cerrado.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -393,7 +393,7 @@ const HERRAMIENTAS = [
     name: 'persona',
     title: 'CRM: ficha de una persona',
     description:
-      'Ficha completa de una persona del CRM por id (sale de la herramienta crm): identidades unidas, contactos del bot (fase, modo, etiquetas, anuncio, cita), estado, nota y la línea de tiempo unificada (web, bot, Calendly, citas). No incluye el texto de las charlas.',
+      'Ficha completa de una persona del CRM por id (sale de la herramienta crm): identidades unidas, anuncio que la trajo (nombre, campaña, conjunto, página de entrada y fecha del clic), contactos del bot (fase, modo, etiquetas, anuncio, cita), estado, nota y la línea de tiempo unificada (web, bot, Calendly, citas). No incluye el texto de las charlas.',
     inputSchema: { type: 'object', properties: { id: { type: 'integer', description: 'id de la persona.' } }, required: ['id'], additionalProperties: false },
     annotations: { title: 'Persona', ...SOLO_LECTURA },
   },

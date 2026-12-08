@@ -92,7 +92,7 @@ const canonical = new URL(Astro.url.pathname, site.url).href;
         // que el quiz de /plan le manda al Worker.
         var fbclid = q.get('fbclid');
         if (fbclid && fbclid !== v.fbclid) v.fbc = 'fb.1.' + Date.now() + '.' + fbclid;
-        ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'fbclid'].forEach(
+        ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'fbclid', 'ad_id'].forEach(
           function (k) {
             if (q.get(k)) v[k] = q.get(k);
           }
@@ -153,6 +153,8 @@ const canonical = new URL(Astro.url.pathname, site.url).href;
               s_campaign: q.get('utm_campaign') || '',
               s_content: q.get('utm_content') || '',
               s_term: q.get('utm_term') || '',
+              // ad_id={{ad.id}} en los parámetros de URL del anuncio: atribución exacta.
+              s_ad_id: q.get('ad_id') || '',
               s_referrer: ref,
             },
           };
@@ -171,6 +173,7 @@ const canonical = new URL(Astro.url.pathname, site.url).href;
           v.first_content = q.get('utm_content') || '';
           v.first_term = q.get('utm_term') || '';
           v.first_fbclid = q.get('fbclid') || '';
+          v.first_ad_id = q.get('ad_id') || '';
           v.first_referrer = ref;
           v.first_pagina = location.pathname;
           v.nuevo = nuevo;
@@ -324,7 +327,7 @@ const canonical = new URL(Astro.url.pathname, site.url).href;
             var tanda = cola.splice(0, 25);
             var info = {
               utm_source: v.utm_source, utm_medium: v.utm_medium, utm_campaign: v.utm_campaign,
-              utm_content: v.utm_content, utm_term: v.utm_term,
+              utm_content: v.utm_content, utm_term: v.utm_term, ad_id: v.ad_id, first_ad_id: v.first_ad_id,
               first_source: v.first_source, first_medium: v.first_medium, first_campaign: v.first_campaign,
               first_content: v.first_content, first_term: v.first_term, first_fbclid: v.first_fbclid,
               first_referrer: v.first_referrer, first_pagina: v.first_pagina,

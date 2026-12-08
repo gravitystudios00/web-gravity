@@ -451,10 +451,10 @@ async function comentarios(db, cliente, { desde, hasta }) {
 
 /* --- Anuncios por creativo ------------------------------------------------------------- */
 
-/** Nombre de anuncio sin "AD01 - " ni " - Copia", para mostrar. */
+/** Nombre de anuncio sin "AD01 - " (o "ADO1 - ") ni " - Copia", para mostrar. */
 const limpiarNombre = (n) =>
   String(n || '')
-    .replace(/^\s*AD\s*\d+\s*[-–:]\s*/i, '')
+    .replace(/^\s*AD\s*O?\d+\s*[-–:]\s*/i, '')
     .replace(/(\s*[-–]\s*copia(\s*\d+)?)+\s*$/i, '')
     .trim();
 
@@ -661,9 +661,7 @@ async function crm(db, cliente, p) {
     SELECT p.id, p.cliente, p.nombre, COALESCE(p.estado_manual, p.estado) AS estado, p.estado_manual IS NOT NULL AS manual,
       p.temperatura, p.ultima_actividad, p.creado, p.nota,
       (SELECT group_concat(tipo || ':' || valor, '|') FROM crm_identidad i WHERE i.persona_id = p.id) AS ids,
-      (SELECT COALESCE(x.nombre, substr(b.anuncio_texto, 1, 60)) FROM crm_identidad i
-         JOIN bot_contacto b ON b.cliente = p.cliente AND b.contacto = i.valor LEFT JOIN bot_anuncio x ON x.anuncio_id = b.anuncio_id
-         WHERE i.persona_id = p.id AND i.tipo = 'bot' AND b.anuncio_id IS NOT NULL LIMIT 1) AS anuncio,
+      p.anuncio_nombre AS anuncio, p.anuncio_id, p.anuncio_origen,
       (SELECT MAX(b.fase) FROM crm_identidad i JOIN bot_contacto b ON b.cliente = p.cliente AND b.contacto = i.valor
          WHERE i.persona_id = p.id AND i.tipo = 'bot') AS fase,
       (SELECT COUNT(*) FROM crm_cierre z WHERE ${DE_P} AND z.resultado = 'cerro') AS cierres,
@@ -693,7 +691,7 @@ async function crm(db, cliente, p) {
     sugerencias: pendientes?.n || 0,
     personas: personas.map((x) => {
       const [inicio, asistencia, estadoCita] = (x.cita || '').split('|');
-      return { ...x, ids: (x.ids || '').split('|').filter(Boolean), cita: x.cita ? { inicio, asistencia: asistencia || null, estado: estadoCita || null } : null };
+      return { ...x, anuncio: x.anuncio ? limpiarNombre(x.anuncio) || x.anuncio : null, ids: (x.ids || '').split('|').filter(Boolean), cita: x.cita ? { inicio, asistencia: asistencia || null, estado: estadoCita || null } : null };
     }),
   };
 }
@@ -769,6 +767,11 @@ async function persona(db, id, cliente = 'all') {
     tratamientos: config.tratamientos || [],
     moneda_ventas: config.moneda_ventas || null,
     persona: { ...p, estado_final: p.estado_manual || p.estado },
+    // Qué anuncio la trajo (precalculado en recalcularPersonas): bot = Click to WhatsApp, web = primer clic pago.
+    anuncio: p.anuncio_nombre
+      ? { id: p.anuncio_id, nombre: limpiarNombre(p.anuncio_nombre) || p.anuncio_nombre, completo: p.anuncio_nombre,
+          campana: p.anuncio_campana, conjunto: p.anuncio_conjunto, origen: p.anuncio_origen, pagina: p.anuncio_pagina, fecha: p.anuncio_fecha }
+      : null,
     identidades: ids,
     bot: bot.map((b) => ({ ...b, etiquetas: JSON.parse(b.etiquetas || '[]'), datos: JSON.parse(b.datos || '{}') })),
     citas,

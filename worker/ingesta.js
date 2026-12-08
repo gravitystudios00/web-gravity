@@ -11,7 +11,7 @@
  */
 import { empty, json } from './util.js';
 import { mismaClave } from './recurso/admin.js';
-import { vincularBot, vincularCitas, unificarPendientes, sembrarWeb } from './crm.js';
+import { vincularBot, vincularCitas, unificarPendientes, sembrarWeb, atribuirPendientes } from './crm.js';
 
 const MAX_BODY = 1_500_000;
 const MAX_FILAS = 2000;
@@ -38,7 +38,7 @@ const arr = (v) => JSON.stringify(Array.isArray(v) ? v.map((x) => String(x).slic
  */
 export function claveCreativo(nombre) {
   return String(nombre || '')
-    .replace(/^\s*AD\s*\d+\s*[-–:]\s*/i, '')
+    .replace(/^\s*AD\s*O?\d+\s*[-–:]\s*/i, '') // también "ADO1" (con O)
     .replace(/(\s*[-–]\s*copia(\s*\d+)?)+\s*$/i, '')
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
@@ -97,6 +97,8 @@ export async function ingesta(request, env, ctx, url) {
   const tocados = await tabla[tipo](env.DB, filas.filter((x) => x && typeof x === 'object'));
   const cursor = body.cursor != null ? String(body.cursor).slice(0, 40) : null;
   await marcar(env.DB, `${ruta}:${tipo}`, filas.length, cursor);
+  // Llegaron anuncios: las personas de la web que quedaron con el nombre del anuncio y sin ad_id se vuelven a cruzar.
+  if (tipo === 'ads_dia') ctx.waitUntil(atribuirPendientes(env.DB).catch((e) => console.log('atribuir', e?.message)));
 
   // CRM: crear o actualizar a las personas que tocó esta tanda.
   if (tocados?.length) {
@@ -109,7 +111,14 @@ export async function ingesta(request, env, ctx, url) {
        ON CONFLICT (clave) DO UPDATE SET ultima = excluded.ultima WHERE ingestas.ultima < datetime('now', '-30 minutes')
        RETURNING clave`
     ).first();
-    if (toca) ctx.waitUntil(unificarPendientes(env).catch((e) => console.log('unificar', e?.message)));
+    // De paso, la atribución de anuncios pendiente (personas nuevas o web sin pasar al ad_id).
+    if (toca)
+      ctx.waitUntil(
+        unificarPendientes(env)
+          .catch((e) => console.log('unificar', e?.message))
+          .then(() => atribuirPendientes(env.DB))
+          .catch((e) => console.log('atribuir', e?.message))
+      );
   }
   return json({ ok: true, n: filas.length });
 }

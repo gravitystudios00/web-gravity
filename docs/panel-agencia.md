@@ -100,6 +100,32 @@ Toda unión se puede deshacer desde la ficha, con el botón "Separar".
 - **Cerrado:** modo cerrado o silencio, o la etiqueta `no_paciente`.
 - **Temperatura:** caliente si está lista para agendar o el quiz salió caliente; tibio si conversó en los últimos 7 días; frío el resto.
 
+## Anuncio que trajo a cada persona
+
+La columna "Anuncio" del CRM y el bloque "Anuncio que la trajo" de la ficha se calculan en `recalcularPersonas` (`worker/crm.js`) y quedan guardados en `crm_persona` (`anuncio_id`, `anuncio_nombre`, `anuncio_campana`, `anuncio_conjunto`, `anuncio_origen`, `anuncio_pagina`, `anuncio_fecha`). Así la tabla no hace una consulta por fila.
+
+**Orden:**
+1. **Bot:** el anuncio de Click to WhatsApp del contacto (`bot_contacto.anuncio_id`). Es exacto.
+2. **Web, primer contacto pago:** la visita más vieja con `utm_medium = paid` (o con `ad_id`), de cualquiera de los navegadores de la persona.
+   - Con `ad_id`: es exacto.
+   - Sin `ad_id`, por nombre: `utm_content` es `{{ad.name}}`, que Meta corta a 100 caracteres. Se busca en los anuncios del cliente (`ads_dia` y `ads_anuncio`) por prefijo, sin espacios dobles ni " - Copia". Si hay varios con el mismo nombre (duplicado en otro conjunto), desempatan el conjunto (`utm_term`), la campaña, que haya tenido gasto ese día y el gasto.
+   - Sin match: se muestra el `utm_content` tal cual. Cuando el anuncio llega a `ads_dia`, se vuelve a cruzar solo.
+3. **Meta sin parámetros:** llegó con `fbclid` y sin UTM. Se muestra "Meta (sin parámetros)".
+
+`anuncio_origen` es `bot`, `web`, `''` (calculada, sin anuncio) o NULL (falta calcular). Las que faltan se calculan cada 30 minutos (junto con la unificación) y cada vez que llegan anuncios (`atribuirPendientes`).
+
+**UTM codificados de más:** parte de las visitas llegaban como "QUIZ+FUNNEL+-+6%2F12". `recibirEventos` (`worker/tracking.js`) los decodifica al guardar (`decodificarUtm`: '+' es espacio y se decodifica `%XX`; si Meta lo cortó a mitad de un `%`, se recorta). Las filas viejas se arreglaron una vez (08/12/2026).
+
+**Para que sea exacto en los anuncios nuevos**, sumar `&ad_id={{ad.id}}` a los parámetros de URL del anuncio en Meta. Quedaría así:
+
+```
+utm_source=meta&utm_medium=paid&utm_campaign={{campaign.name}}&utm_term={{adset.name}}&utm_content={{ad.name}}&ad_id={{ad.id}}
+```
+
+La web lo guarda en `sesiones.ad_id` y en `visitantes.first_ad_id` / `last_ad_id` (`Base.astro` lo captura) y la atribución lo usa antes que el nombre.
+
+La ficha del creativo suma a las personas que entraron a la web desde sus anuncios: en el embudo ("Llegaron (bot y web)"), en la columna "Web" de cada anuncio y en la lista de personas (con la etiqueta "Web").
+
 ## Asistencia y cierres (panel lateral de la persona)
 
 - **Citas:** cada una con **Vino / No vino / Sin marcar**. Se puede marcar desde 12 h antes de la cita.

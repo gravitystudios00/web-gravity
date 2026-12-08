@@ -896,7 +896,7 @@ async function vistaCrm(g: number) {
         <td>${canalesDe(p.ids)}</td><td><span class="estado estado--${p.estado}">${esc(ESTADOS[p.estado] || p.estado)}</span>${p.manual ? ' <small>(a mano)</small>' : ''}</td>
         <td>${citaCelda(p.cita)}</td>
         <td class="texto">${p.cierres ? `<b>${esc(p.tratamientos || '')}</b>${p.monto ? ` · ${plata(p.monto, mV(p.cliente))}` : ''}` : p.resultado ? `<span class="sutil">${esc(RESULTADO[p.resultado])}</span>` : '—'}</td>
-        <td class="texto">${esc(p.anuncio || '—')}</td><td class="n">${hace(p.ultima_actividad)}</td></tr>`
+        <td class="texto">${esc(p.anuncio || '—')}${p.anuncio_origen === 'web' ? ' <small class="sutil">web</small>' : ''}</td><td class="n">${hace(p.ultima_actividad)}</td></tr>`
       )
       .join('')}</tbody></table></div>` : '<p class="vacio">No hay personas con esos filtros.</p>'}
   </article>`
@@ -1002,6 +1002,22 @@ async function abrirPersona(id: number) {
     })
     .join('');
 
+  // Qué anuncio la trajo: el de Click to WhatsApp (bot) o el primer clic pago a la web.
+  const ad = r.anuncio;
+  const origenAd = ad
+    ? `<div class="bloque"><h4>Anuncio que la trajo</h4>
+        <p><b>${ad.id ? `<a href="#" data-ficha="anuncio:${esc(ad.id)}">${esc(ad.nombre)}</a>` : esc(ad.nombre)}</b>
+          <span class="tag">${ad.origen === 'web' ? 'Web' : 'Bot'}</span></p>
+        <p class="sutil">${[
+          ad.campana ? esc(ad.campana) : '',
+          ad.conjunto ? esc(ad.conjunto) : '',
+          ad.pagina ? `entró a ${esc(ad.pagina)}` : '',
+          ad.fecha ? `${ad.origen === 'web' ? 'clic' : 'escribió'} el ${fecha(ad.fecha, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : '',
+        ].filter(Boolean).join(' · ')}</p>
+        ${ad.origen === 'web' && !ad.id ? '<p class="sutil">Sin pasar al anuncio de Meta: se muestra lo que vino en la URL.</p>' : ''}
+      </div>`
+    : '';
+
   // Citas con Vino / No vino / Sin marcar.
   const ahora = utc(new Date(Date.now() + 12 * 36e5));
   const citas = r.citas.length
@@ -1066,7 +1082,7 @@ async function abrirPersona(id: number) {
     ${sug ? `<ul class="sugerencias">${sug}</ul>` : ''}
     ${citas}${resultado}
     <div class="ficha">
-      <div>${bots}${web}
+      <div>${origenAd}${bots}${web}
         <div class="bloque"><h4>Nota del equipo</h4><textarea data-nota="${p.id}" rows="3" placeholder="Lo que haga falta recordar de esta persona">${esc(p.nota || '')}</textarea>
           <button type="button" data-guardar-nota="${p.id}">Guardar nota</button></div>
         ${unidas ? `<div class="bloque"><h4>Perfiles unidos</h4><ul class="unidas">${unidas}</ul></div>` : ''}
@@ -1219,7 +1235,7 @@ function htmlFicha(r: any) {
     e.clics ? { nombre: 'Clics', n: e.clics } : null,
   ].filter(Boolean) as { nombre: string; n: number }[];
   const pasosCrm = [
-    { nombre: 'Llegaron al bot', n: e.personas },
+    { nombre: e.web ? 'Llegaron (bot y web)' : 'Llegaron al bot', n: e.personas },
     { nombre: 'Calificaron', n: e.calificados },
     { nombre: 'Agendaron', n: e.agendados },
     { nombre: 'Vinieron', n: e.asistieron },
@@ -1278,12 +1294,12 @@ function htmlFicha(r: any) {
 
   const ads = r.anuncios.length
     ? `<div class="tabla"><table><thead><tr><th>Anuncio</th><th class="n">Gasto</th><th class="n">CPR</th><th class="n">Hook</th><th class="n">Hold</th><th class="n">CTR</th><th class="n">CPM</th>
-        <th class="n">Conv.</th><th class="n">Agend.</th><th>Calidad</th></tr></thead><tbody>${r.anuncios
+        <th class="n">Conv.</th><th class="n" title="Personas que entraron a la web desde el anuncio">Web</th><th class="n">Agend.</th><th>Calidad</th></tr></thead><tbody>${r.anuncios
         .map(
           (a: any) => `<tr data-ficha="anuncio:${esc(a.ad_id)}"><td class="texto">${esc(a.nombre || a.ad_id)}${a.estado ? ` <span class="tag">${esc(String(a.estado).toLowerCase())}</span>` : ''}
             <small class="sutil">${a.desde ? `${diaCorto(a.desde)} – ${diaCorto(a.hasta)}` : ''}</small></td>
           <td class="n">${plata(a.gasto, a.moneda || mA)}</td><td class="n">${plata(a.cpr, a.moneda || mA)}</td><td class="n">${pct(a.hook)}</td><td class="n">${pct(a.hold)}</td>
-          <td class="n">${pct(a.ctr, 2)}</td><td class="n">${plata(a.cpm, a.moneda || mA)}</td><td class="n">${num(a.conversaciones)}</td><td class="n">${num(a.agendados)}</td>
+          <td class="n">${pct(a.ctr, 2)}</td><td class="n">${plata(a.cpm, a.moneda || mA)}</td><td class="n">${num(a.conversaciones)}</td><td class="n">${num(a.web)}</td><td class="n">${num(a.agendados)}</td>
           <td>${rank(a.rank_calidad)}</td></tr>`
         )
         .join('')}</tbody></table></div>`
@@ -1299,11 +1315,11 @@ function htmlFicha(r: any) {
   const personas = r.personas.length
     ? `<ul class="personas-ficha">${r.personas
         .map(
-          (x: any) => `<li data-persona="${x.id}"><b>${esc(x.nombre || 'Sin nombre')}</b> <span class="estado estado--${x.estado}">${esc(ESTADOS[x.estado] || x.estado)}</span>
+          (x: any) => `<li data-persona="${x.id}"><b>${esc(x.nombre || 'Sin nombre')}</b>${x.anuncio_origen === 'web' ? ' <span class="tag">Web</span>' : ''} <span class="estado estado--${x.estado}">${esc(ESTADOS[x.estado] || x.estado)}</span>
           ${x.tratamientos ? `<span class="sutil">${esc(x.tratamientos)}${x.monto ? ` · ${plata(x.monto, mV)}` : ''}</span>` : ''}</li>`
         )
         .join('')}</ul>`
-    : '<p class="vacio">Todavía nadie llegó al bot por este creativo.</p>';
+    : '<p class="vacio">Todavía nadie llegó al bot ni a la web por este creativo.</p>';
   const otrasPubs = r.publicaciones.length > 1
     ? `<ul class="personas-ficha">${r.publicaciones
         .map((x: any) => `<li data-ficha="publicacion:${esc(x.id)}"><b>${fecha(x.fecha, { day: 'numeric', month: 'short' })}</b> ${esc((x.texto || '').slice(0, 60))} <span class="sutil">${num(x.vistas)} vistas · ${pct100(x.skip_rate, 0)} se van en 3 s</span></li>`)

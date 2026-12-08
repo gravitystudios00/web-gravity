@@ -23,6 +23,30 @@ const BOT_RE = /bot|crawl|spider|slurp|headless|lighthouse|pagespeed|preview|fac
 const MAX_EVENTS = 50;
 const MAX_DATO = 1000;
 
+const AD_RE = /^\d{5,25}$/;
+
+/**
+ * UTM que llegó codificado de más ("QUIZ+FUNNEL+-+6%2F12"): '+' es espacio y
+ * %XX se decodifica. Meta corta el valor a 100 caracteres, así que puede
+ * terminar en un %X o un carácter a medias: se recorta hasta que decodifique.
+ */
+export function decodificarUtm(v) {
+  if (v == null || v === '') return v;
+  let s = String(v);
+  if (!/%[0-9a-f]{2}|\+/i.test(s)) return s;
+  s = s.replace(/\+/g, ' ');
+  for (let i = 0; i < 4; i++) {
+    try {
+      return decodeURIComponent(s).trim();
+    } catch {
+      const corto = s.replace(/%[0-9a-f]{0,2}$/i, '');
+      if (corto === s) break;
+      s = corto;
+    }
+  }
+  return s.trim();
+}
+
 /** El vid del body o, si no vino, el de la cookie g_vid. */
 export function vidDe(request, body) {
   const v = typeof body?.vid === 'string' ? body.vid : '';
@@ -109,6 +133,9 @@ export async function recibirEventos(request, env, url) {
   // Lo que manda el navegador sobre la visita (Base.astro).
   const v = body.v && typeof body.v === 'object' ? body.v : {};
   const t = (k, max = 150) => text(v[k], max) || null;
+  // UTM decodificados (ver decodificarUtm) y el ad_id del anuncio, si vino.
+  const u = (k) => decodificarUtm(text(v[k], 300))?.slice(0, 150) || null;
+  const ad = (k) => (AD_RE.test(v[k] || '') ? v[k] : null);
   const cf = request.cf || {};
   const { dispositivo, so, navegador } = parseUA(ua);
   const ip = request.headers.get('CF-Connecting-IP') || null;
@@ -124,8 +151,8 @@ export async function recibirEventos(request, env, url) {
       .prepare(
         `INSERT INTO visitantes (vid, first_source, first_medium, first_campaign, first_content, first_term,
            first_fbclid, first_referrer, first_pagina, last_source, last_medium, last_campaign, last_content, last_term,
-           pais, region, ciudad, isp, dispositivo, so, navegador, idioma, pantalla, zona_horaria)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           first_ad_id, last_ad_id, pais, region, ciudad, isp, dispositivo, so, navegador, idioma, pantalla, zona_horaria)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (vid) DO UPDATE SET
            ultima_vez = datetime('now'),
            last_source = COALESCE(excluded.last_source, last_source),
@@ -133,6 +160,8 @@ export async function recibirEventos(request, env, url) {
            last_campaign = COALESCE(excluded.last_campaign, last_campaign),
            last_content = COALESCE(excluded.last_content, last_content),
            last_term = COALESCE(excluded.last_term, last_term),
+           first_ad_id = COALESCE(first_ad_id, excluded.first_ad_id),
+           last_ad_id = COALESCE(excluded.last_ad_id, last_ad_id),
            pais = excluded.pais, region = excluded.region, ciudad = excluded.ciudad, isp = excluded.isp,
            dispositivo = excluded.dispositivo, so = excluded.so, navegador = excluded.navegador,
            idioma = COALESCE(excluded.idioma, idioma), pantalla = COALESCE(excluded.pantalla, pantalla),
@@ -140,9 +169,10 @@ export async function recibirEventos(request, env, url) {
       )
       .bind(
         vid,
-        t('first_source'), t('first_medium'), t('first_campaign'), t('first_content'), t('first_term'),
+        u('first_source'), u('first_medium'), u('first_campaign'), u('first_content'), u('first_term'),
         t('first_fbclid', 500), t('first_referrer', 500), t('first_pagina', 200),
-        t('utm_source'), t('utm_medium'), t('utm_campaign'), t('utm_content'), t('utm_term'),
+        u('utm_source'), u('utm_medium'), u('utm_campaign'), u('utm_content'), u('utm_term'),
+        ad('first_ad_id'), ad('ad_id'),
         cf.country || null, cf.region || null, cf.city || null, cf.asOrganization || null,
         dispositivo, so, navegador, t('idioma', 20), t('pantalla', 20), t('tz', 60) || cf.timezone || null
       ),
@@ -153,8 +183,8 @@ export async function recibirEventos(request, env, url) {
     db
       .prepare(
         `INSERT INTO sesiones (sid, vid, pagina_entrada, utm_source, utm_medium, utm_campaign, utm_content, utm_term,
-           referrer, ip, paginas, eventos, segundos_activos)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ad_id, referrer, ip, paginas, eventos, segundos_activos)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (sid) DO UPDATE SET
            fin = datetime('now'),
            paginas = paginas + excluded.paginas,
@@ -164,8 +194,8 @@ export async function recibirEventos(request, env, url) {
       )
       .bind(
         sid, vid, entrada,
-        t('s_source'), t('s_medium'), t('s_campaign'), t('s_content'), t('s_term'),
-        t('s_referrer', 500), ip, vistas, eventos.length, segundos
+        u('s_source'), u('s_medium'), u('s_campaign'), u('s_content'), u('s_term'),
+        ad('s_ad_id'), t('s_referrer', 500), ip, vistas, eventos.length, segundos
       ),
     ...eventos.map((e) =>
       db
