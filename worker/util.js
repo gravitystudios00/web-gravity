@@ -41,8 +41,5 @@ export async function sha256(value) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** Workflow "Gravity · Leads quiz" de n8n: recibe los leads del quiz y del recurso. */
-export const N8N_LEADS = 'https://n8n.gravity-studios.com/webhook/quiz-lead-36a69739';
-
 /** Teléfono en formato +<8 a 15 dígitos>. */
 export const PHONE_RE = /^\+\d{8,15}$/;

@@ -280,6 +280,24 @@ cada link o botón), `vsl_25`/`vsl_75`/`vsl_100` y `vsl_pause`. El Worker suma
 IP, país, región, ciudad, proveedor de internet, dispositivo, sistema y
 navegador (detecta el navegador interno de Instagram y Facebook).
 
+**Eventos para el embudo (desde 08/12/2026):**
+- `page_load {ms, dom, ttfb}`: cuánto tardó la página. Si hay `page_view` sin
+  `page_load`, la persona se fue antes de que terminara de cargar.
+- Quiz: `quiz_form_view` (llegó al formulario), `quiz_form_error {campo}` (qué
+  campo frena) y `quiz_final_view` (pantalla "Abrí WhatsApp"; `vuelve` si recargó).
+- Recurso: `recurso_cartel_visto {m}` y `recurso_cartel_cerrado {m, como}`
+  (`boton`, `esc`, `afuera` o `tiempo` para los avisos que se van solos), para
+  carteles, avisos, `espera` y `regreso`; `recurso_contacto_visto {m}` la primera
+  vez que se ve en pantalla cada punto de contacto fijo (`fin_oferta`,
+  `fin_avatar`, `fin_guion`, `limite`, `flotante`); `recurso_limite {donde}`.
+- El registro, la encuesta y el estado del recurso mandan el `vid` en el pedido
+  (como el quiz): en el navegador de Instagram la cookie a veces no viaja.
+- La sección final de la landing tiene id `cierre` (entra en `section_view`).
+
+**Leads:** el panel es la única fuente (personas + CRM de Gravity). Desde el
+08/12/2026 el quiz y el recurso ya no mandan el lead al webhook de n8n. Si el
+guardado falla, el lead queda entero en los logs del Worker (`LEAD NO GUARDADO`).
+
 **Qué muestra el panel:**
 - **Resumen:** visitantes, nuevos, visitas, con nombre, reservas, leads,
   fuentes y anuncios (primer contacto) con lo que hizo cada uno, páginas con

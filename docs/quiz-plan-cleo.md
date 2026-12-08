@@ -4,7 +4,8 @@
 > La web ya está hecha: este documento explica qué le llega a Cleo y qué tiene que
 > responder. Hay dos piezas para armar del lado del bot:
 >
-> 1. **Workflow "Gravity · Leads quiz"**: recibe el lead del formulario y lo guarda.
+> 1. ~~Workflow "Gravity · Leads quiz"~~: **ya no se usa (08/12/2026).** El lead queda en el
+>    panel (gravity-studios.com/admin, CRM de Gravity), que es la única fuente y se exporta a CSV.
 > 2. **Respuesta de Cleo al mensaje del quiz**: manda el plan que corresponde, etiqueta
 >    la charla y la lleva a agendar la auditoría.
 
@@ -15,7 +16,7 @@
 1. Anuncio de Meta → `https://gravity-studios.com/plan` (con UTM y `fbclid`).
 2. La persona responde 6 preguntas (una por pantalla).
 3. Deja nombre, WhatsApp e @ de Instagram de la clínica. En ese momento la web manda
-   el **lead** al webhook de n8n (pieza 1), aunque después no escriba.
+   el **lead** al panel (CRM de Gravity), aunque después no escriba.
 4. Pantalla "Abrí WhatsApp": a los 8 segundos (o al tocar el botón) se abre WhatsApp
    con el **mensaje ya escrito** al número de Juan **+54 9 11 2757 0674**, el mismo que
    atiende Cleo.
@@ -204,13 +205,14 @@ Desde el 26/11/2026, el quiz de `/plan` promete **"el sistema para conseguir tus
 **Qué cambia en la respuesta de Cleo:** el plan de 3 mensajes queda igual (sirve como adelanto) y se agrega un **cuarto mensaje con el link**, antes de la pregunta de seguimiento:
 
 > Y acá tenés tu sistema completo, armado con IA para tu clínica 👇
-> https://gravity-studios.com/recurso/?utm_source=whatsapp&utm_medium=cleo
+> https://gravity-studios.com/recurso/?utm_source=whatsapp&utm_medium=cleo&utm_campaign=recurso&cw=<código>
 >
 > Ahí generás tu oferta, el perfil de tu paciente ideal y tus primeros guiones listos para grabar. Te lleva 10 minutos.
 
 - Los `utm` sirven para ver en la administración (`/admin/recurso`) cuántos médicos llegaron desde Cleo.
 - Si el médico ya usó el recurso y vuelve a preguntar, en la administración está su **link para retomar**, con la forma `…/recurso/?u=<código>`. Ese link le abre todo lo que generó, sin volver a registrarse.
-- Cuando el médico se registra en el recurso, llega otro lead al mismo webhook de n8n con **`"source": "recurso"`**, con `email` y `resume_url` (el link para retomar). El workflow "Gravity · Leads quiz" lo tiene que aceptar y guardarlo en la misma hoja (columna "Origen").
+- `cw` es el código del contacto (el mismo de los links a la landing): une la visita al recurso con la charla en el panel, aunque se registre con otro teléfono.
+- Cuando el médico se registra en el recurso, el lead queda en el panel (ya no se manda a n8n).
 
 ### Mensajes que llegan desde el recurso (NUEVO, 08/12/2026)
 
@@ -248,7 +250,10 @@ Van en minúsculas, igual que las `web_*`.
 
 ## 6. Pieza 1: workflow "Gravity · Leads quiz" (webhook del formulario)
 
-**URL que ya usa la web** (Worker, `worker/index.js`, constante `N8N_LEADS`):
+> **Ya no se usa (08/12/2026).** La web dejó de mandar los leads a este webhook: el panel es
+> la única fuente. Lo de abajo queda como referencia.
+
+**URL que usaba la web**:
 
 ```
 POST https://n8n.gravity-studios.com/webhook/quiz-lead-36a69739

@@ -87,6 +87,49 @@ const visita = {
 
 const track = (event: string, props: Record<string, unknown> = {}) => (window as any).gTrack?.(event, props);
 
+/** vid y sid del registro propio: van en el body porque en el navegador de Instagram la cookie a veces no viaja. */
+const ids = () => ({ vid: (window as any).gVisitor?.vid, sid: (window as any).gSesion?.id });
+
+/** Cartel o aviso visto / cerrado: a la tabla del recurso y al registro de visitas (embudo del panel). */
+function cartelVisto(m: string) {
+  logEvento('cartel_visto', m);
+  track('recurso_cartel_visto', { m });
+}
+function cartelCerrado(m: string, como: 'boton' | 'esc' | 'afuera' | 'tiempo') {
+  logEvento('cartel_cerrado', m);
+  track('recurso_cartel_cerrado', { m, como });
+}
+
+/**
+ * Puntos de contacto fijos de la página (fin de cada paso, límite, botón flotante):
+ * la primera vez que se ven en pantalla, una vez por página.
+ */
+const CONTACTOS_FIJOS = ['fin_oferta', 'fin_avatar', 'fin_guion', 'limite', 'flotante'];
+const contactoVisto = new Set<string>();
+const observados = new WeakSet<Element>();
+const io =
+  'IntersectionObserver' in window
+    ? new IntersectionObserver(
+        (entradas) => {
+          for (const e of entradas) {
+            const m = (e.target as HTMLElement).dataset.wa || '';
+            if (!e.isIntersecting || contactoVisto.has(m)) continue;
+            contactoVisto.add(m);
+            track('recurso_contacto_visto', { m });
+          }
+        },
+        { threshold: 0.6 }
+      )
+    : null;
+function observarContactos() {
+  if (!io) return;
+  document.querySelectorAll<HTMLElement>('[data-wa]').forEach((el) => {
+    if (observados.has(el) || !CONTACTOS_FIJOS.includes(el.dataset.wa || '')) return;
+    observados.add(el);
+    io.observe(el);
+  });
+}
+
 /** Log en la base (copiar, cartel, WhatsApp…). No espera respuesta. */
 function logEvento(evento: string, dato = '') {
   if (!codigo) return;
@@ -155,7 +198,10 @@ document.addEventListener('click', (e) => {
   a.href = waHref(a.dataset.wa);
   logEvento('whatsapp_click', a.dataset.wa);
   track('whatsapp_click', { source: `recurso_${a.dataset.wa}` });
-  if (nudge.open) nudge.close();
+  if (nudge.open) {
+    comoCierre = 'whatsapp';
+    nudge.close();
+  }
   if (a.closest('[data-toast]')) ocultarAviso();
 });
 
@@ -195,18 +241,27 @@ function abrirCartel(m: Cartel) {
   ultimoAviso = Date.now();
   setTimeout(() => {
     if (!nudge.open) nudge.showModal();
-    logEvento('cartel_visto', m);
+    cartelVisto(m);
   }, 900);
 }
 
+/* Cómo se cerró el cartel: con el botón, con Esc (o el gesto de volver), tocando afuera o yendo a WhatsApp. */
+let comoCierre: '' | 'boton' | 'esc' | 'afuera' | 'whatsapp' = '';
 $('[data-nudge-close]', nudge).addEventListener('click', () => {
+  comoCierre = 'boton';
   nudge.close();
-  logEvento('cartel_cerrado', cartelActual);
 });
 nudge.addEventListener('click', (e) => {
-  if (e.target === nudge) nudge.close();
+  if (e.target !== nudge) return;
+  comoCierre = 'afuera';
+  nudge.close();
 });
-nudge.addEventListener('close', () => (ultimoAviso = Date.now()));
+nudge.addEventListener('cancel', () => (comoCierre = 'esc'));
+nudge.addEventListener('close', () => {
+  ultimoAviso = Date.now();
+  if (comoCierre && comoCierre !== 'whatsapp') cartelCerrado(cartelActual, comoCierre);
+  comoCierre = '';
+});
 
 /* Aviso chico abajo (no tapa nada y se va solo). */
 const toast = document.querySelector<HTMLElement>('[data-toast]')!;
@@ -225,9 +280,12 @@ function aviso(m: Aviso) {
   toast.hidden = false;
   floating.hidden = true;
   ultimoAviso = Date.now();
-  logEvento('cartel_visto', `aviso_${m}`);
+  cartelVisto(`aviso_${m}`);
   clearTimeout(avisoTimer);
-  avisoTimer = window.setTimeout(ocultarAviso, 12_000);
+  avisoTimer = window.setTimeout(() => {
+    ocultarAviso();
+    track('recurso_cartel_cerrado', { m: `aviso_${m}`, como: 'tiempo' });
+  }, 12_000);
 }
 
 function ocultarAviso() {
@@ -239,7 +297,7 @@ function ocultarAviso() {
 
 $('[data-toast-close]', toast).addEventListener('click', () => {
   ocultarAviso();
-  logEvento('cartel_cerrado', `aviso_${avisoActual}`);
+  cartelCerrado(`aviso_${avisoActual}`, 'boton');
 });
 
 /* Tarjeta mientras se genera: solo la primera vez. */
@@ -252,11 +310,11 @@ function mostrarRegreso() {
   $('[data-regreso-text]', regreso).textContent = recurso.contactos.regreso.text.replace('{x}', estado.nombre.split(/\s+/)[0]);
   refreshWa();
   regreso.hidden = false;
-  logEvento('cartel_visto', 'regreso');
+  cartelVisto('regreso');
 }
 $('[data-regreso-close]', regreso).addEventListener('click', () => {
   regreso.hidden = true;
-  logEvento('cartel_cerrado', 'regreso');
+  cartelCerrado('regreso', 'boton');
 });
 
 /* --- 1. Datos ------------------------------------------------------------- */
@@ -300,6 +358,7 @@ views.gate.addEventListener('submit', async (e) => {
       utm: { source: v.utm_source, medium: v.utm_medium, campaign: v.utm_campaign, content: v.utm_content, term: v.utm_term },
       fbc: v.fbc,
       url: location.href.split('#')[0],
+      ...ids(),
     });
     codigo = r.codigo;
     storage.set(codigo);
@@ -308,6 +367,7 @@ views.gate.addEventListener('submit', async (e) => {
     show('survey');
     scrollToApp();
   } catch (err: any) {
+    if (err.status === 429) track('recurso_limite', { donde: 'registro' });
     fail(f, null, err.message);
   } finally {
     btn.disabled = false;
@@ -411,7 +471,7 @@ views.survey.addEventListener('submit', async (e) => {
   const btn = $<HTMLButtonElement>('button[type="submit"]', f);
   btn.disabled = true;
   try {
-    await api('encuesta', { u: codigo, ...enc });
+    await api('encuesta', { u: codigo, ...enc, ...ids() });
     estado!.encuesta = enc;
     track('recurso_encuesta', { profesion });
     renderPanel();
@@ -496,6 +556,7 @@ function renderPanel() {
       .reverse()
       .map((x, i) => guionCard(x, i === 0))
   );
+  observarContactos();
 }
 
 function guionCard(g: Gen, open: boolean) {
@@ -596,7 +657,7 @@ async function generar(tipo: Tipo) {
     (tipo === 'guion' ? loading : $('[data-out]', step)).after(espera);
     refreshWa();
     espera.hidden = false;
-    logEvento('cartel_visto', 'espera');
+    cartelVisto('espera');
   }
   track('recurso_generar', { tipo });
 
@@ -616,6 +677,7 @@ async function generar(tipo: Tipo) {
     if (!res.ok || !res.body) {
       const data = await res.json().catch(() => ({}));
       if (data.error === 'limite') {
+        track('recurso_limite', { donde: tipo });
         estado.restantes = data.restantes;
         if (tipo === 'guion') abrirCartel('limite');
         throw new Error('Llegaste al límite gratis.');
@@ -703,7 +765,8 @@ async function iniciar() {
 
   if (codigo) {
     try {
-      estado = await api<Estado>(`estado?u=${codigo}`);
+      const vid = ids().vid;
+      estado = await api<Estado>(`estado?u=${codigo}${vid ? `&vid=${encodeURIComponent(vid)}` : ''}`);
       if (desdeLink) logEvento('retomo', 'link');
       if (estado.encuesta) {
         renderPanel();
@@ -722,4 +785,4 @@ async function iniciar() {
   show('gate');
 }
 
-iniciar();
+iniciar().finally(observarContactos);

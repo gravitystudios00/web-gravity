@@ -1108,6 +1108,7 @@ const avatars = [guillermo, carolina].filter((c) => c.photo);
   const sec = card.querySelector<HTMLElement>('[data-sec]')!;
 
   let state: Saved = { idx: 0, answers: {} };
+  let formVisto = false;
   try {
     const s = JSON.parse(sessionStorage.getItem(KEY) || 'null');
     if (s && typeof s.idx === 'number') state = s;
@@ -1138,6 +1139,11 @@ const avatars = [guillermo, carolina].filter((c) => c.photo);
     count.textContent = idx < total ? `Pregunta ${idx + 1} de ${total}` : 'Último paso';
     bar.style.width = `${(Math.min(idx, total) / total) * 100}%`;
     paintAnswers();
+    // Embudo del panel: llegó al formulario (una vez por página).
+    if (idx === total && !formVisto) {
+      formVisto = true;
+      track('quiz_form_view');
+    }
 
     if (!focus) return;
     // Si la persona bajó (al formulario, en el teléfono), la tarjeta vuelve a
@@ -1171,6 +1177,8 @@ const avatars = [guillermo, carolina].filter((c) => c.photo);
     input.setAttribute('aria-invalid', 'true');
     error.textContent = text;
     input.focus();
+    // Qué campo frena a la gente en el formulario.
+    track('quiz_form_error', { campo: input.name });
     return false;
   }
 
@@ -1279,6 +1287,7 @@ const avatars = [guillermo, carolina].filter((c) => c.photo);
     msgBox.textContent = state.msg || '';
     waBtn.href = state.link || '#';
     show(FINAL);
+    track('quiz_final_view', autoOpen ? {} : { vuelve: true });
     clearInterval(timer);
     if (!autoOpen) {
       countdown.hidden = true;

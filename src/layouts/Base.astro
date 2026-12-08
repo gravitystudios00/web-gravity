@@ -514,6 +514,22 @@ const canonical = new URL(Astro.url.pathname, site.url).href;
           q: location.search.slice(0, 300) || undefined,
         });
 
+        // Cuánto tardó en cargar (para ver si el navegador de Instagram pierde gente
+        // entre el clic y la página): ms hasta la respuesta, hasta poder usarla y hasta terminar.
+        var medirCarga = function () {
+          setTimeout(function () {
+            var n = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+            if (!n) return;
+            log('page_load', {
+              ms: Math.round(n.loadEventEnd || n.duration),
+              dom: Math.round(n.domContentLoadedEventEnd),
+              ttfb: Math.round(n.responseStart),
+            });
+          }, 0);
+        };
+        if (document.readyState === 'complete') medirCarga();
+        else addEventListener('load', medirCarga, { once: true });
+
         // Tiempo activo: solo cuenta con la pestaña visible.
         var activo = 0;
         var desde = document.visibilityState === 'visible' ? Date.now() : 0;

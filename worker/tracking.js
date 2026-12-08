@@ -301,7 +301,8 @@ export async function identificar(env, vid, d) {
     await vincularWeb(env, p.id);
   } catch (err) {
     // Que nunca rompa el quiz, el recurso ni Calendly por un problema del panel.
-    console.log(`identificar error (${d.origen}): ${err}`);
+    // El panel es la única copia del lead: si no se pudo guardar, queda entero en los logs para cargarlo a mano.
+    console.log(`identificar error (${d.origen}): ${err} · LEAD NO GUARDADO ${JSON.stringify({ vid, ...d })}`);
   }
 }
 

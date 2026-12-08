@@ -12,7 +12,7 @@
  * El código del usuario (16 caracteres al azar) es lo único que hace falta
  * para ver lo que generó: no devuelve teléfono ni email.
  */
-import { empty, json, readJson, sameOrigin, text, PHONE_RE, N8N_LEADS } from '../util.js';
+import { empty, json, readJson, sameOrigin, text, PHONE_RE } from '../util.js';
 import { metaEvent, sitePageUrl } from '../meta.js';
 import { generarEnVivo, costo, precio, MODELO_DEFAULT } from './openai.js';
 import { usadas, restantes, topeDiarioAlcanzado, topeIpAlcanzado, gastoProyectado, topeUsd } from './limits.js';
@@ -147,26 +147,7 @@ async function registro(request, env, ctx, url) {
     identificar(env, vidDe(request, body), { origen: 'recurso', nombre, telefono, email, recursoUsuarioId: usuarioId })
   );
 
-  // Lead a n8n (misma hoja que el quiz) y a Meta.
-  ctx.waitUntil(
-    // N8N_LEADS_URL solo para pruebas locales.
-    fetch(env.N8N_LEADS_URL || N8N_LEADS, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        source: 'recurso',
-        received_at: new Date().toISOString(),
-        name: nombre,
-        phone: telefono,
-        email,
-        utm,
-        country: request.cf?.country,
-        resume_url: `${url.origin}/recurso/?u=${codigo}`,
-      }),
-    })
-      .then((res) => res.ok || console.log(`n8n ${res.status} (lead recurso ${usuarioId})`))
-      .catch((err) => console.log(`n8n error (lead recurso ${usuarioId}): ${err}`))
-  );
+  // El lead queda en el panel (usuarios + personas + CRM). A Meta, como conversión.
   await metaEvent(env, ctx, request, {
     eventName: 'Lead',
     eventId: `recurso-${codigo}`,
@@ -315,7 +296,10 @@ async function estado(request, env, ctx, url) {
   const u = await usuarioPorCodigo(env, url.searchParams.get('u'));
   if (!u) return json({ error: 'No encontramos tu sesión.' }, 404);
   // Retomó (quizás desde otro dispositivo): se une ese navegador a la persona.
-  ctx.waitUntil(identificar(env, vidDe(request, null), { origen: 'recurso', recursoUsuarioId: u.id }));
+  // El vid llega también en la URL: en el navegador de Instagram la cookie a veces no viaja.
+  ctx.waitUntil(
+    identificar(env, vidDe(request, { vid: url.searchParams.get('vid') }), { origen: 'recurso', recursoUsuarioId: u.id })
+  );
   const { results } = await env.DB.prepare(
     "SELECT id, tipo, formato, servicio, texto, creado FROM generaciones WHERE usuario_id = ? AND estado = 'ok' ORDER BY id"
   )

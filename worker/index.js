@@ -30,7 +30,7 @@
  * /admin/panel (worker/tracking.js y worker/panel.js). El quiz, el recurso y
  * Calendly además identifican al visitante (identificar) cuando deja datos.
  */
-import { empty, readJson, sameOrigin, text, PHONE_RE, N8N_LEADS } from './util.js';
+import { empty, readJson, sameOrigin, text, PHONE_RE } from './util.js';
 import { metaEvent, sitePageUrl } from './meta.js';
 import { readInvitee } from './calendly.js';
 import { handleRecurso } from './recurso/routes.js';
@@ -208,7 +208,7 @@ async function saveLead(request, env, ctx, url) {
     country: request.cf?.country,
   };
 
-  ctx.waitUntil(sendLead(env, lead));
+  // El lead se guarda solo en el panel (personas + CRM); de ahí se exporta.
   // Panel: este visitante ahora tiene nombre (y sus visitas anteriores también).
   ctx.waitUntil(
     identificar(env, vidDe(request, body), {
@@ -221,22 +221,6 @@ async function saveLead(request, env, ctx, url) {
     })
   );
   return new Response(null, { status: 204 });
-}
-
-async function sendLead(env, lead) {
-  try {
-    const res = await fetch(env.N8N_LEADS_URL || N8N_LEADS, { // N8N_LEADS_URL solo para pruebas locales
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(lead),
-    });
-    if (res.ok) return;
-    // Si n8n falla, el lead queda en los logs del Worker (Cloudflare →
-    // Workers → web-gravity → Logs) para cargarlo a mano.
-    console.log(`LEAD NO GUARDADO (n8n ${res.status}): ${JSON.stringify(lead)}`);
-  } catch (err) {
-    console.log(`LEAD NO GUARDADO (${err}): ${JSON.stringify(lead)}`);
-  }
 }
 
 /* ---------------------------------------------------------------------------
