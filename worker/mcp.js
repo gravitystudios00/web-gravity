@@ -308,7 +308,7 @@ const INSTRUCCIONES = `Panel de métricas de Gravity Studios, agencia de marketi
 Horarios: Argentina es UTC-3 y los días del panel se cortan en hora de Argentina. Las fechas se pasan como "AAAA-MM-DD" (día de Argentina, el "hasta" incluye ese día entero) o "AAAA-MM-DD HH:MM:SS" en UTC.
 Frescura: los bots se sincronizan cada 10 minutos; Instagram, Notion (creativos y trials) y Meta Ads una vez por día a las 08:30 de Argentina, así que el día de hoy y el de ayer pueden estar incompletos.
 Glosario: conversaciones = contactos nuevos del bot (WhatsApp o DM de Instagram) creados en el período, sin contar contactos previos. Calificados = llegaron a la fase de calificación del bot. Agendados = reservaron una cita en el período (bot o Calendly). Asistieron = citas marcadas "vino" en el CRM; si nadie la marcó, citas no canceladas y sin "no vino" cuyo horario ya pasó. Cierres = tratamientos cerrados cargados en el CRM (tratamiento, monto en la moneda de ventas del cliente y fecha); tasa de cierre = cerraron / (cerraron + no cerraron). Gasto en la moneda de la cuenta de anuncios del cliente (ver la herramienta clientes: config.moneda_ventas); el costo por cierre va en la moneda de los anuncios y el ROAS (ingresos / gasto) pasa el gasto a la moneda de ventas con el tipo de cambio del cliente (config.cambio_manual o la cotización del día en config.cambio; el campo cambio dice cuál se usó). CPR = costo por resultado, HR = hook rate (reproducciones de 3 s / impresiones), RR = reproducciones al 100 % / 3 s, hold = ThruPlays / 3 s, CTR = clics / impresiones. skip_rate = % que se va en los primeros 3 s de un reel; ret_pct = % del video que se ve en promedio (tiempo medio / duración).
-Herramientas: para números usá resumen, bot, instagram y anuncios; para tablas filtradas por métrica, publicaciones e historias; para todo sobre un creativo (curva de retención, anuncios, crecimiento de vistas, embudo hasta cierres), ficha; para personas, crm, persona y sugerencias; para cualquier otro dato o cruce, esquema y después sql (SELECT sobre toda la base). Todo es de solo lectura.
+Herramientas: para números usá resumen, bot, instagram y anuncios; para saber dónde se pierde la gente semana a semana (cuello de botella), embudo; para tablas filtradas por métrica, publicaciones e historias; para todo sobre un creativo (curva de retención, anuncios, crecimiento de vistas, embudo hasta cierres), ficha; para personas, crm, persona y sugerencias; para cualquier otro dato o cruce, esquema y después sql (SELECT sobre toda la base). Todo es de solo lectura.
 Los datos de pacientes y leads (nombres, teléfonos, emails) son confidenciales: usalos para el análisis que te pidan y no los copies afuera sin que te lo pidan.`;
 
 const CLIENTE = {
@@ -366,6 +366,18 @@ const HERRAMIENTAS = [
       additionalProperties: false,
     },
     annotations: { title: 'Anuncios', ...SOLO_LECTURA },
+  },
+  {
+    name: 'embudo',
+    title: 'Embudo semanal y cuello de botella',
+    description:
+      'Embudos de adquisición por cohorte semanal (la gente que entró esa semana, lunes a domingo en hora de Argentina, y hasta dónde llegó aunque haya sido después), con la semana pedida y las 4 anteriores. Gravity tiene cuatro: A quiz (/plan), B landing (/), C recurso (link de Cleo) y D Cleo (todas las charlas); Caro y Guille, anuncios → WhatsApp (impresiones, conversaciones iniciadas de Meta, escribieron, fases, agendaron, confirmaron, vinieron, cerraron). Cada paso trae n, tasa contra el paso anterior, base (tasa ponderada de las 4 semanas anteriores), desvío y perdidos_de_mas ((base − tasa) × los que llegaron al paso anterior). cuello = el paso con más perdidos_de_mas (si el paso anterior tiene al menos 8 personas); estructural = la tasa más baja de la cadena. Cortes: total, frio, retargeting (conjunto o campaña con "RT" en el nombre) y organico (sin anuncio). Vinieron y cerraron no se comparan hasta que la semana tiene 14 días. Pasos con "desde" se miden desde esa fecha. Extras: mediana de respuesta del equipo, seguimiento automático (recibieron / respondieron), no vinieron y reprogramaron, ingresos; tablas: pérdida clic → llegada por anuncio y, en Gravity, carteles del recurso (vistos, cerrados y cómo, clics, escribieron). Con cliente=all devuelve solo el cuello de cada cliente.',
+    inputSchema: {
+      type: 'object',
+      properties: { cliente: CLIENTE, semana: { type: 'string', description: 'Lunes de la semana, "AAAA-MM-DD". Por defecto, la última semana completa.' } },
+      additionalProperties: false,
+    },
+    annotations: { title: 'Embudo', ...SOLO_LECTURA },
   },
   {
     name: 'crm',

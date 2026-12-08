@@ -7,7 +7,7 @@
  * de una vista van en paralelo y uno nuevo cancela al anterior; mientras carga, la vista anterior
  * queda atenuada. La vista, la semana y los filtros del CRM quedan en el hash (#c=caro&t=crm&r=cerro).
  */
-import { anillo, activarTooltips, barrasH, barrasYLinea, curvaRetencion, embudo, esc, linea, lineas, num, sparkline } from './graficos';
+import { anillo, activarTooltips, barrasH, barrasYLinea, curvaRetencion, embudo, embudoSemanal, esc, linea, lineas, num, sparkline } from './graficos';
 import { local, tabla, type Col, type Pedido } from './tabla';
 
 const KEY = 'g_admin_key';
@@ -30,6 +30,7 @@ const estado = {
   tab: 'resumen',
   dias: 7,
   semana: '' as string,
+  corte: 'total' as 'total' | 'frio' | 'retargeting' | 'organico',
   pubs: '90' as 'periodo' | '90' | 'todas',
   crm: { ...CRM_VACIO },
 };
@@ -199,6 +200,7 @@ function leerHash() {
   estado.tab = h.get('t') || 'resumen';
   estado.dias = Number(h.get('d')) || 7;
   estado.semana = /^\d{4}-\d{2}-\d{2}$/.test(h.get('s') || '') ? h.get('s')! : '';
+  estado.corte = (['frio', 'retargeting', 'organico'].includes(h.get('k') || '') ? h.get('k') : 'total') as any;
   estado.pubs = (['periodo', '90', 'todas'].includes(h.get('p') || '') ? h.get('p') : '90') as any;
   estado.crm = {
     ...CRM_VACIO,
@@ -218,7 +220,8 @@ function leerHash() {
 }
 function escribirHash(extra: Record<string, string> = {}) {
   const h = new URLSearchParams({ c: estado.cliente, t: estado.tab, d: String(estado.dias) });
-  if (estado.semana && estado.tab === 'anuncios') h.set('s', estado.semana);
+  if (estado.semana && (estado.tab === 'anuncios' || estado.tab === 'embudo')) h.set('s', estado.semana);
+  if (estado.tab === 'embudo' && estado.corte !== 'total') h.set('k', estado.corte);
   if (estado.tab === 'instagram' && estado.pubs !== '90') h.set('p', estado.pubs);
   if (estado.tab === 'crm') {
     const c = estado.crm;
@@ -242,6 +245,7 @@ function pintarNav() {
     const c = clienteActual();
     const lista: [string, string][] = [
       ['resumen', 'Resumen'],
+      ['embudo', 'Embudo'],
       ['instagram', 'Instagram'],
       ['anuncios', 'Anuncios'],
       ['bot', 'Bot'],
@@ -251,7 +255,7 @@ function pintarNav() {
     tabs.innerHTML = lista.map(([t, n]) => `<button type="button" data-tab="${t}" aria-pressed="${t === estado.tab}">${n}</button>`).join('');
   }
   root.querySelectorAll<HTMLButtonElement>('[data-dias]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.dias) === estado.dias)));
-  $('[data-rango]').hidden = estado.tab === 'anuncios' || estado.tab === 'crm' || estado.tab === 'web';
+  $('[data-rango]').hidden = ['anuncios', 'embudo', 'crm', 'web'].includes(estado.tab);
 }
 
 async function render(silencioso = false) {
@@ -266,7 +270,7 @@ async function render(silencioso = false) {
   }
   escribirHash(hoja.open && hoja.dataset.abierta ? { f: hoja.dataset.abierta } : {});
   pintarNav();
-  const nombres: Record<string, string> = { resumen: 'Resumen', instagram: 'Instagram', anuncios: 'Anuncios', bot: 'Bot', web: 'Web', crm: 'CRM' };
+  const nombres: Record<string, string> = { resumen: 'Resumen', embudo: 'Embudo', instagram: 'Instagram', anuncios: 'Anuncios', bot: 'Bot', web: 'Web', crm: 'CRM' };
   $('[data-titulo]').textContent =
     estado.cliente === 'all' ? (estado.tab === 'crm' ? 'CRM de la agencia' : 'Resumen de la agencia') : `${c?.nombre} · ${nombres[estado.tab]}`;
   $('[data-hoy]').textContent = new Date().toLocaleString('es-AR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -278,6 +282,7 @@ async function render(silencioso = false) {
     if (estado.tab === 'resumen') await vistaResumen(g);
     else if (estado.tab === 'instagram') await vistaInstagram(g);
     else if (estado.tab === 'anuncios') await vistaAnuncios(g);
+    else if (estado.tab === 'embudo') await vistaEmbudo(g);
     else if (estado.tab === 'bot') await vistaBot(g);
     else if (estado.tab === 'web') pintar(g, '<iframe class="web" src="/admin/panel/?embed=1" title="Panel de visitantes de la web"></iframe>');
     else if (estado.tab === 'crm') await vistaCrm(g);
@@ -346,7 +351,12 @@ function creativoMini(c: any, slug: string) {
 
 async function vistaResumen(g: number) {
   const params = { cliente: estado.cliente, ...rango() };
-  const [r, b] = await Promise.all([leer('resumen', params), estado.cliente === 'all' ? null : leer('bot', params)]);
+  const [r, b, emb] = await Promise.all([
+    leer('resumen', params),
+    estado.cliente === 'all' ? null : leer('bot', params),
+    // El cuello de la semana de cada cliente (si falla, el resumen sale igual).
+    estado.cliente === 'all' && !acceso.cliente ? leer('embudo', { cliente: 'all' }).catch(() => null) : null,
+  ]);
   const dias = r.series.map((d: any) => ({ etiqueta: diaCorto(d.dia), barra: d.conversaciones, linea: d.agendados }));
   let html = kpis(r, r.series, estado.cliente);
   html += `<div class="grid grid--principal">
@@ -376,6 +386,7 @@ async function vistaResumen(g: number) {
             <div><dt>Ingresos</dt><dd>${plata(a.ingresos, a.moneda || monedaVentas(k.slug))}</dd></div>
             <div><dt>Seguidores netos</dt><dd>${a.seguidores == null ? '—' : num(a.seguidores)} ${delta(a.seguidores, k.anterior.seguidores)}</dd></div>
           </dl>
+          ${cuelloMini(emb?.clientes?.find((x: any) => x.cliente === k.slug)?.cuello)}
           <h3>Mejor creativo de la semana</h3>${creativoMini(k.mejor_creativo, k.slug)}
         </article>`;
       })
@@ -741,6 +752,154 @@ function colsAnuncios(mA: string, mV: string, flechas: boolean): Col[] {
     { k: 'costo_agendado', t: 'Costo por agendado', n: true, fmt: fl('costo_agendado', true) },
     { k: 'roas', t: 'ROAS', n: true, dec: 1, sufijo: '×', fmt: fl('roas'), tip: 'Ingresos de los que llegaron por el anuncio ÷ gasto (misma moneda)' },
   ];
+}
+
+/* --- Embudo semanal y cuello de botella --------------------------------------------- */
+
+const CORTES: [string, string][] = [
+  ['total', 'Total'],
+  ['frio', 'Frío'],
+  ['retargeting', 'Retargeting'],
+  ['organico', 'Orgánico'],
+];
+
+/** "Paso → paso: 23 % contra 41 %". */
+const fraseCuello = (c: any) =>
+  `<b>${esc(c.desde)} → ${esc(c.hasta)}</b>: pasó el ${pct(c.tasa, 0)} contra ${pct(c.base, 0)} de las 4 semanas anteriores`;
+
+/** Línea del cuello para la tarjeta de cada cliente en la vista Agencia. */
+function cuelloMini(c: any) {
+  if (!c) return '';
+  return `<p class="cuello-mini">Cuello de la semana · ${esc(c.embudo)}<br>${fraseCuello(c)} (${num(c.perdidos_de_mas)} personas de más)</p>`;
+}
+
+const NOMBRE_CARTEL: Record<string, string> = {
+  oferta: 'Cartel: terminó la oferta',
+  completo: 'Cartel: completó todo',
+  limite: 'Cartel o link: límite de guiones',
+  aviso_avatar: 'Aviso: terminó el avatar',
+  aviso_copiar: 'Aviso: copió un guion',
+  espera: 'Tarjeta mientras genera',
+  regreso: 'Banner de regreso',
+  fin_oferta: 'Link al final de la oferta',
+  fin_avatar: 'Link al final del avatar',
+  fin_guion: 'Link al final del guion',
+  flotante: 'Botón flotante',
+  cartel: 'Cartel: terminó la oferta',
+  exclusivo: 'Cartel: completó todo',
+  limite_cartel: 'Cartel: límite de guiones',
+};
+
+async function vistaEmbudo(g: number) {
+  const r = await leer('embudo', { cliente: estado.cliente, ...(estado.semana ? { semana: estado.semana } : {}) });
+  if (!estado.semana) {
+    estado.semana = r.semana.lunes;
+    escribirHash();
+  }
+  const c = r.clientes[0];
+  if (!c) return pintar(g, '<p class="vacio">Sin datos.</p>');
+  const corte = estado.corte;
+  const embs = c.embudos.map((e: any) => ({ ...e, a: e.cortes[corte] }));
+  const cuellos = embs.filter((e: any) => e.a.cuello).map((e: any) => ({ embudo: e.nombre, ...e.a.cuello }));
+  cuellos.sort((a: any, b: any) => b.perdidos_de_mas - a.perdidos_de_mas);
+  const cuello = cuellos[0];
+  const debiles = embs.filter((e: any) => e.a.estructural);
+  const mV = monedaVentas();
+  const x = c.extra || {};
+  const fmtMin = (m: number | null) => (m == null ? '—' : m < 60 ? `${num(m, 0)} min` : `${num(m / 60, 1)} h`);
+
+  const tarjetaCuello = `<article class="card cuello-card">
+    <header class="card__head"><div><h2>Cuello de botella de la semana</h2>
+      <p>El paso que más gente perdió de más contra su promedio de las 4 semanas anteriores (con al menos ${r.minimo} personas en el paso anterior).</p></div></header>
+    ${
+      cuello
+        ? `<p class="cuello-frase">${fraseCuello(cuello)}. Se perdieron <b>${num(cuello.perdidos_de_mas)} personas de más</b> (de ${num(cuello.n)}).</p>
+           <p class="sutil">${esc(cuello.embudo)}</p>
+           ${cuellos.length > 1 ? `<ul class="cuello-lista">${cuellos.slice(1).map((k: any) => `<li>${esc(k.embudo)}: ${fraseCuello(k)} (${num(k.perdidos_de_mas)} de más)</li>`).join('')}</ul>` : ''}`
+        : `<p class="cuello-frase">Ningún paso cayó contra su promedio con datos suficientes.</p>`
+    }
+    ${
+      debiles.length
+        ? `<h3>El paso más débil de cada embudo</h3><ul class="cuello-lista">${debiles
+            .map((e: any) => `<li>${esc(e.nombre)}: <b>${esc(e.a.estructural.desde)} → ${esc(e.a.estructural.hasta)}</b>, pasa el ${pct(e.a.estructural.tasa, 0)}</li>`)
+            .join('')}</ul>`
+        : ''
+    }
+  </article>`;
+
+  const extras =
+    c.cliente !== 'gravity'
+      ? `<article class="card"><header class="card__head"><div><h2>Después de escribir</h2><p>De la gente que escribió esa semana</p></div></header>
+          <dl class="datos">
+            <div><dt>Respuesta del equipo (mediana)</dt><dd>${fmtMin(x.respuesta?.mediana ?? null)}</dd><small class="sutil">${num(x.respuesta?.casos || 0)} pases</small></div>
+            <div><dt>Seguimiento automático</dt><dd>${num(x.seguimiento?.respondieron || 0)} de ${num(x.seguimiento?.recibieron || 0)} respondieron</dd></div>
+            <div><dt>No vinieron</dt><dd>${num(x.no_vino?.no_vinieron || 0)} · ${num(x.no_vino?.reprogramaron || 0)} reprogramaron</dd></div>
+            <div><dt>Ingresos (cerraron)</dt><dd>${plata(x.ingresos?.[corte] || 0, mV)}</dd></div>
+          </dl></article>`
+      : '';
+
+  const perdida = (c.tablas?.perdida || []).filter((a: any) => corte === 'total' || a.trafico === corte);
+  const esBot = c.cliente !== 'gravity';
+  const tablaPerdida = perdida.length
+    ? `<article class="card"><header class="card__head"><div><h2>${esBot ? 'Conversaciones de Meta contra las que llegaron al bot' : 'Clics de Meta contra visitas reales'}</h2>
+        <p>${esBot ? 'Meta cuenta conversaciones iniciadas; el bot, la gente que escribió por cada anuncio.' : 'Meta cuenta clics; la web, los navegadores que llegaron con ese anuncio. La diferencia es gente que se fue antes de que cargue la página. Los anuncios con el mismo nombre van juntos.'}${
+          c.tablas?.meta_hasta ? ` Meta mandó datos hasta el ${esc(c.tablas.meta_hasta.slice(8, 10))}/${esc(c.tablas.meta_hasta.slice(5, 7))}: se comparan solo esos días.` : ''
+        }</p></div></header>
+        <div class="tabla"><table><thead><tr><th>Anuncio</th><th>Tráfico</th><th class="n">Gasto</th><th class="n">${esBot ? 'Conversaciones (Meta)' : 'Clics (Meta)'}</th>${esBot ? '' : '<th class="n">Vistas de la página (Meta)</th>'}<th class="n">${esBot ? 'Escribieron' : 'Llegaron'}</th><th class="n">Se perdió</th></tr></thead>
+        <tbody>${perdida
+          .map((a: any) => {
+            const ref = esBot ? a.conv : a.clics;
+            const se = ref ? 1 - a.llegaron / ref : null;
+            return `<tr data-ficha="anuncio:${esc(a.ad_id)}"><td>${esc(a.nombre || a.ad_id)}${c.cliente === 'gravity' ? ` <small class="sutil">${a.embudo === 'landing' ? 'landing' : 'quiz'}</small>` : ''}</td>
+              <td>${a.trafico === 'retargeting' ? 'Retargeting' : 'Frío'}</td><td class="n">${plata(a.gasto, monedaAds())}</td>
+              <td class="n">${num(ref)}</td>${esBot ? '' : `<td class="n">${num(a.lpv)}</td>`}<td class="n">${num(a.llegaron)}</td>
+              <td class="n">${se == null ? '—' : se < 0 ? '<span class="sutil" title="Llegaron más navegadores que los clics que contó Meta">0 %</span>' : pct(se, 0)}</td></tr>`;
+          })
+          .join('')}</tbody></table></div></article>`
+    : '';
+
+  const carteles = c.tablas?.carteles || [];
+  const tablaCarteles =
+    c.cliente === 'gravity'
+      ? `<article class="card"><header class="card__head"><div><h2>Carteles y contactos del recurso</h2>
+          <p>Navegadores que vieron cada punto de contacto, cómo lo cerraron, cuántos tocaron WhatsApp y cuántos escribieron después. Se mide desde el 08/12.</p></div></header>
+          ${
+            carteles.length
+              ? `<div class="tabla"><table><thead><tr><th>Punto de contacto</th><th class="n">Vieron</th><th class="n">Cerraron</th><th>Cómo</th><th class="n">Tocaron WhatsApp</th><th class="n">% clic</th><th class="n">Escribieron</th></tr></thead>
+              <tbody>${carteles
+                .map(
+                  (k: any) => `<tr><td>${esc(NOMBRE_CARTEL[k.m] || k.m)}</td><td class="n">${num(k.vistos)}</td><td class="n">${num(k.cerrados)}</td>
+                  <td>${Object.entries(k.como || {}).map(([como, n]) => `${({ boton: 'botón', esc: 'Esc / volver', afuera: 'tocando afuera', tiempo: 'se fue solo' } as any)[como] || como} ${num(n)}`).join(' · ') || '—'}</td>
+                  <td class="n">${num(k.clics)}</td><td class="n">${k.vistos ? pct(k.clics / k.vistos, 0) : '—'}</td><td class="n">${num(k.escribieron)}</td></tr>`
+                )
+                .join('')}</tbody></table></div>`
+              : '<p class="vacio">Todavía sin datos esa semana.</p>'
+          }</article>`
+      : '';
+
+  pintar(
+    g,
+    `<div class="semana">
+      <button type="button" data-semana="-7" aria-label="Semana anterior">‹</button>
+      <b>Semana del ${diaCorto(r.semana.lunes)} al ${diaCorto(r.semana.domingo)}</b>
+      <button type="button" data-semana="7" aria-label="Semana siguiente">›</button>
+      <span>La gente que entró esa semana y hasta dónde llegó (aunque haya sido después), contra el promedio de las 4 semanas anteriores</span>
+    </div>
+    <div class="seg seg--cortes" role="group" aria-label="Tráfico">${CORTES.map(([k, n]) => `<button type="button" data-corte="${k}" aria-pressed="${k === corte}">${n}</button>`).join('')}</div>
+    ${corte === 'retargeting' && !embs.some((e: any) => e.a.pasos.some((p: any) => p.n)) ? '<p class="aviso">Sin retargeting esa semana. Se reconoce por el nombre: el conjunto o la campaña tienen que decir "RT".</p>' : ''}
+    ${tarjetaCuello}
+    ${embs
+      .map(
+        (e: any) => `<article class="card">
+          <header class="card__head"><div><h2>${esc(e.nombre)}</h2><p>${e.a.pocos_datos ? 'Pocos datos para comparar esta semana. ' : ''}Pasó = % del paso anterior · Promedio = de las 4 semanas anteriores</p></div></header>
+          ${embudoSemanal(e.a.pasos, { cuello: e.a.cuello?.id, estructural: e.a.estructural?.id })}
+        </article>`
+      )
+      .join('')}
+    ${extras}
+    ${tablaCarteles}
+    ${tablaPerdida}`
+  );
 }
 
 async function vistaAnuncios(g: number) {
@@ -1387,6 +1546,10 @@ root.addEventListener('click', async (e) => {
   }
   if (b.matches('[data-reintentar]')) {
     olvidar();
+    return render();
+  }
+  if (b.dataset.corte) {
+    estado.corte = b.dataset.corte as any;
     return render();
   }
   if (b.dataset.semana) {

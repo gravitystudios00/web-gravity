@@ -211,6 +211,40 @@ Funciona igual que el Metrics Center:
 
 **Gravity:** sus campañas de formularios no llevan id de anuncio al bot. Conversaciones y agendados por creativo solo se llenan con anuncios de Click to WhatsApp.
 
+## Embudo semanal y cuello de botella (pestaña Embudo)
+
+Sirve para ver, semana a semana, **en qué paso se pierde la gente**. Código: `worker/agencia-embudo.js`. API: `GET /api/agencia/embudo?cliente=&semana=` (`cliente=all` devuelve solo el cuello de cada cliente, para la vista Agencia).
+
+**Cómo se cuenta**
+- **Cohortes:** la gente que entró en la semana (de lunes a domingo, hora de Argentina) y hasta dónde llegó, aunque haya sido después.
+- **Pasó:** el % contra el paso anterior que tiene dato.
+- **Promedio:** la tasa de las 4 semanas anteriores, ponderada. Solo si esas semanas suman al menos 8 personas en el paso anterior.
+- **Cuello de botella:** el paso que más gente perdió **de más** contra su promedio (`(promedio − tasa) × gente del paso anterior`), con al menos 8 personas. Los pasos de Meta (impresiones, clics) se muestran pero no compiten.
+- **Paso más débil:** la tasa más baja de la cadena, sin Meta. Es el cuello estructural, aunque esa semana no haya caído.
+- **Pasos que tardan** (confirmaron, vinieron, cerraron): no se comparan hasta 14 días después del fin de la semana.
+- **Pasos nuevos** (con "Se mide desde"): no se miden en las semanas anteriores a esa fecha.
+- **Meta parcial:** Meta manda una vez por día. Si la web ya tiene más gente que los clics de Meta, el % queda en "—".
+- **Una persona con varios navegadores o contactos cuenta una vez.**
+
+**Embudos**
+- **Gravity:**
+  - A. Quiz (/plan): Meta → llegaron → pregunta 1…6 → formulario → datos → WhatsApp → escribieron a Cleo → calificaron → agendaron → vinieron → cerraron.
+  - B. Landing (/): Meta → llegaron → casos → video (play, 50 %, 90 %) → agenda → horario o WhatsApp → reservaron o escribieron → vinieron → cerraron.
+  - C. Recurso (link de Cleo): link → abrieron → registro → encuesta → 1 y 2+ herramientas → vieron un cartel → WhatsApp → escribieron después (30 min) → agendaron → cerraron. Más una tabla por cartel o punto de contacto (vistos, cerrados y cómo, clics, escribieron).
+  - D. Cleo: todas las charlas por fase (`config.embudo_fases`).
+- **Caro y Guille:** Meta (impresiones, conversaciones iniciadas) → escribieron al bot → cada fase → agendaron → confirmaron → vinieron → cerraron. Además: mediana de respuesta del equipo, seguimiento automático (cuántos respondieron), no vinieron y cuántos reprogramaron, e ingresos.
+
+**Cortes: Total, Frío, Retargeting, Orgánico.**
+- Es **retargeting** si el nombre del conjunto o de la campaña dice `RT` (como palabra), `retargeting` o `remarketing`. Si no, **frío**. Sin anuncio, **orgánico**.
+- Se guarda por persona en `crm_persona.anuncio_trafico`.
+- **Convención:** los conjuntos de retargeting llevan "RT" en el nombre.
+
+**Clics de Meta contra visitas reales** (tabla por anuncio): clics y vistas de la página de Meta contra los navegadores que llegaron con ese anuncio (en Caro y Guille: conversaciones contra los que escribieron). Solo se comparan los días que Meta ya mandó. En Gravity, los anuncios con el mismo nombre van juntos (sin `ad_id` en la URL el cruce es por nombre).
+
+**Caché:** cada semana se guarda en `embudo_semana`. Se recalcula a los 30 minutos si la semana terminó hace menos de 21 días; si no, a las 12 horas. Si cambia la forma de los datos, se sube `VERSION`. Todo sale de una sola tanda de consultas (límite de 50 por pedido en D1).
+
+**Fases de Gravity:** `config.fase_listo` = 5 (invitación) y `config.calificado` define desde qué fase un contacto cuenta como calificado (si no está, 2).
+
 ## Sumar un cliente
 
 1. Una fila en `clientes` (D1):

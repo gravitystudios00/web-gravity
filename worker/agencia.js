@@ -7,6 +7,7 @@
  *   GET  /api/agencia/bot           embudo por fase, dónde se quedan, canales, etiquetas, citas, anuncios
  *   GET  /api/agencia/instagram     cuentas, publicaciones, trials por creativo, TikTok/YouTube
  *   GET  /api/agencia/anuncios      semana=AAAA-MM-DD (lunes): una fila por creativo + bot
+ *   GET  /api/agencia/embudo        semana=AAAA-MM-DD (lunes): embudos por cohorte semanal y cuello de botella
  *   GET  /api/agencia/crm           lista de personas (q, estado, canal, temp, offset)
  *   GET  /api/agencia/persona       id=: identidades, estado, línea de tiempo
  *   GET  /api/agencia/sugerencias   posibles duplicados pendientes
@@ -29,7 +30,8 @@ import { empty, json, readJson } from './util.js';
 import { accesoPanel, altaUsuario } from './recurso/admin.js';
 import { ESTADOS, datosPersona, recalcularPersonas, separar, unir, sembrarWeb } from './crm.js';
 import { claveCreativo } from './ingesta.js';
-import { AGENDADOS, CALIFICADOS, NO_VINO, VINO, audiencia, ficha, historias, infoCambio, publicaciones, tasaCambio } from './agencia-tablas.js';
+import { embudoSemanal } from './agencia-embudo.js';
+import { AGENDADOS, CALIFICADOS, FASE_CALIFICADA, NO_VINO, VINO, audiencia, ficha, historias, infoCambio, publicaciones, tasaCambio } from './agencia-tablas.js';
 
 const FECHA_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 const DIA_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -87,6 +89,7 @@ export async function agencia(request, env, ctx, url) {
     if (ruta === 'bot') return json(await bot(db, cliente, rango(url)));
     if (ruta === 'instagram') return json(await instagram(db, cliente, rango(url)));
     if (ruta === 'anuncios') return json(await anuncios(db, cliente, p.get('semana')));
+    if (ruta === 'embudo') return json(await embudoSemanal(db, cliente, p.get('semana')));
     if (ruta === 'crm') return json(await crm(db, cliente, p));
     if (ruta === 'persona') return json(await persona(db, Number(p.get('id')), cliente));
     if (ruta === 'sugerencias') return json(await sugerencias(db, cliente));
@@ -113,6 +116,7 @@ export async function lectura(db, ruta, p, { forzado = null } = {}) {
   if (ruta === 'bot') return bot(db, cliente, rango(u));
   if (ruta === 'instagram') return instagram(db, cliente, rango(u));
   if (ruta === 'anuncios') return anuncios(db, cliente, p.get('semana'));
+  if (ruta === 'embudo') return embudoSemanal(db, cliente, p.get('semana'));
   if (ruta === 'crm') return crm(db, cliente, p);
   if (ruta === 'persona') return persona(db, Number(p.get('id')), cliente);
   if (ruta === 'sugerencias') return sugerencias(db, cliente);
@@ -327,7 +331,7 @@ async function bot(db, cliente, { desde, hasta }) {
   const anuncios = await todas(
     db,
     `SELECT b.anuncio_id, COALESCE(a.nombre, substr(MIN(b.anuncio_texto), 1, 80)) AS nombre, COUNT(*) AS n,
-       SUM(b.fase >= 2) AS calificados, SUM(b.agendada_at IS NOT NULL) AS agendados
+       SUM(${FASE_CALIFICADA()}) AS calificados, SUM(b.agendada_at IS NOT NULL) AS agendados
      FROM bot_contacto b LEFT JOIN bot_anuncio a ON a.anuncio_id = b.anuncio_id
      WHERE b.creado >= ? AND b.creado < ? AND b.anuncio_id IS NOT NULL${porCliente(cliente, 'b.cliente').sql}
      GROUP BY b.anuncio_id ORDER BY n DESC LIMIT 20`,
@@ -522,7 +526,7 @@ async function filasSemana(db, cliente, { lunes, domingo }) {
          (SELECT i.persona_id FROM crm_identidad i WHERE i.cliente = b.cliente AND i.tipo = 'bot' AND i.valor = b.contacto LIMIT 1) AS pid
        FROM bot_contacto b WHERE b.creado >= ? AND b.creado < ? AND b.anuncio_id IS NOT NULL${porCliente(cliente, 'b.cliente').sql})
      SELECT b.cliente, b.anuncio_id, COALESCE(x.nombre, substr(MIN(b.anuncio_texto), 1, 80)) AS nombre, COUNT(*) AS conversaciones,
-       SUM(b.fase >= 2) AS calificados, SUM(b.agendada_at IS NOT NULL) AS agendados,
+       SUM(${FASE_CALIFICADA()}) AS calificados, SUM(b.agendada_at IS NOT NULL) AS agendados,
        SUM(EXISTS (SELECT 1 FROM bot_cita c WHERE c.cliente = b.cliente AND c.contacto = b.contacto AND ${VINO})) AS asistieron,
        SUM(EXISTS (SELECT 1 FROM crm_cierre z JOIN crm_persona zp ON zp.id = z.persona_id
          WHERE COALESCE(zp.unida_a, zp.id) = b.pid AND z.resultado = 'cerro')) AS cierres,

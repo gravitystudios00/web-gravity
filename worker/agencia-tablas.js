@@ -20,6 +20,10 @@ const ID_RE = /^[\w:.-]{1,80}$/;
 /** Una cita (fila de bot_cita) cuenta como que vino / no vino. */
 export const VINO = `(asistencia = 'asistio' OR (asistencia IS NULL AND estado <> 'cancelada' AND no_show = 0 AND inicio < datetime('now')))`;
 export const NO_VINO = `(asistencia = 'no_vino' OR (asistencia IS NULL AND no_show = 1))`;
+/** Contacto del bot calificado: llegó a la fase `calificado` de la config del cliente (2 si no está). `b` = alias de bot_contacto. */
+export const FASE_CALIFICADA = (b = 'b') =>
+  `${b}.fase >= COALESCE((SELECT json_extract(k.config, '$.calificado') FROM clientes k WHERE k.slug = ${b}.cliente), 2)`;
+
 export const CALIFICADOS = `('calificado', 'listo', 'agendado', 'cita_realizada', 'no_vino', 'cancelo', 'cliente', 'no_cerro')`;
 export const AGENDADOS = `('agendado', 'cita_realizada', 'no_vino', 'cancelo', 'cliente', 'no_cerro')`;
 const VINIERON = `('cita_realizada', 'cliente', 'no_cerro')`;
@@ -359,7 +363,7 @@ export async function ficha(db, cliente, p) {
       db.prepare('SELECT * FROM ads_anuncio WHERE ad_id IN (SELECT value FROM json_each(?))').bind(A),
       db
         .prepare(
-          `SELECT anuncio_id, COUNT(*) AS conversaciones, SUM(fase >= 2) AS calificados, SUM(agendada_at IS NOT NULL) AS agendados
+          `SELECT anuncio_id, COUNT(*) AS conversaciones, SUM(${FASE_CALIFICADA('bot_contacto')}) AS calificados, SUM(agendada_at IS NOT NULL) AS agendados
            FROM bot_contacto WHERE cliente = ? AND anuncio_id IN (SELECT value FROM json_each(?)) GROUP BY anuncio_id`
         )
         .bind(cli, A),

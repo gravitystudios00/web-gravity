@@ -34,6 +34,7 @@ Todo es de solo lectura. Un usuario de cliente ve solo su cliente y no tiene `es
 | `bot` | Embudo por fase, canales, origen, etiquetas, anuncios, citas, tiempo de respuesta |
 | `instagram` | Métricas por día, publicaciones del período (máx. 120), trials, comentarios que agendan |
 | `anuncios` | Meta Ads por creativo para una semana de lunes a domingo, con los números del bot |
+| `embudo` | Embudos de una semana paso a paso (gente, % que pasó, promedio de 4 semanas, desvío), el cuello de botella, cortes frío/retargeting/orgánico, carteles del recurso y clics de Meta contra visitas. `cliente=all` da el cuello de cada cliente |
 | `crm`, `persona`, `sugerencias` | El CRM completo, con nombres, identidades y línea de tiempo, más asistencia y cierres |
 | `publicaciones`, `historias` | Todas las publicaciones o historias, con filtros por métrica, orden y páginas |
 | `audiencia` | Seguidores contra no seguidores por día, y demografía |

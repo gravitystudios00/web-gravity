@@ -203,6 +203,27 @@ import Base from '../../layouts/Base.astro';
   .embudo__barra, .barrash__pista span { display: block; height: 100%; border-radius: var(--g-radius-full); background: linear-gradient(90deg, var(--g-yellow-600), var(--g-accent)); }
   .embudo__n { text-align: right; color: var(--g-text-strong); font-weight: var(--g-weight-semibold); }
   .embudo__conv { text-align: right; color: var(--g-text-subtle); font-size: var(--g-text-xs); }
+
+  /* Embudo semanal (pestaña Embudo) */
+  .es-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+  .es { display: grid; grid-template-columns: minmax(9rem, 15rem) 1fr 4.5rem 3.5rem 4.5rem 4.5rem 5rem; gap: var(--g-space-3); align-items: center; padding: var(--g-space-1) var(--g-space-2); border-radius: var(--g-radius-sm); }
+  .es--cab { color: var(--g-text-subtle); font-size: var(--g-text-2xs); text-transform: uppercase; letter-spacing: 0.04em; }
+  .es__nombre { color: var(--g-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .es__n, .es__tasa, .es__base, .es__delta { text-align: right; font-variant-numeric: tabular-nums; }
+  .es__n { color: var(--g-text-strong); font-weight: var(--g-weight-semibold); }
+  .es__tasa { color: var(--g-text-strong); }
+  .es__base { color: var(--g-text-subtle); font-size: var(--g-text-xs); }
+  .es__spark .spark { width: 100%; height: 1.6rem; }
+  .es--cuello { background: rgba(232, 112, 95, 0.1); box-shadow: inset 3px 0 0 var(--g-red-400); }
+  .es--debil:not(.es--cuello) { box-shadow: inset 3px 0 0 var(--g-amber-400); }
+  .es--vacio { opacity: 0.55; }
+  .embudo__barra--meta { background: linear-gradient(90deg, rgba(107, 163, 221, 0.5), var(--g-blue-400)); }
+  .cuello-card { border-color: rgba(232, 112, 95, 0.35); }
+  .cuello-card b { color: var(--g-text-strong); }
+  .cuello-frase { font-size: var(--g-text-md); line-height: 1.5; color: var(--g-text); }
+  .cuello-lista { margin: var(--g-space-3) 0 0; padding-left: 1.1rem; color: var(--g-text-muted); font-size: var(--g-text-sm); display: grid; gap: var(--g-space-1); }
+  .cuello-mini { margin-top: var(--g-space-3); padding: var(--g-space-2) var(--g-space-3); border-radius: var(--g-radius-md); background: rgba(232, 112, 95, 0.1); color: var(--g-text); font-size: var(--g-text-xs); }
+  .seg--cortes { margin-bottom: var(--g-space-4); }
   .barrash { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--g-space-2); }
   .barrash li { display: grid; grid-template-columns: minmax(6rem, 11rem) 1fr auto; gap: var(--g-space-3); align-items: center; }
   .barrash__nombre { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--g-text); }
@@ -494,6 +515,9 @@ import Base from '../../layouts/Base.astro';
     .tt__info { margin-left: 0; flex-basis: 100%; }
     .citas-lista li, .cierres li { align-items: start; }
     .bloque .embudo li { grid-template-columns: 6.5rem 1fr 3rem 2.5rem; }
+    .es { grid-template-columns: minmax(6.5rem, 1fr) 3.5rem 3rem 3.75rem; gap: var(--g-space-2); }
+    .es .embudo__pista, .es__base, .es__spark { display: none; }
+    .es__nombre { white-space: normal; overflow: visible; line-height: 1.25; }
     .linea li { grid-template-columns: 1fr; gap: 2px; }
     .seg { max-width: 100%; overflow-x: auto; flex-wrap: nowrap; }
     .seg button { flex: none; }

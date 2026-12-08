@@ -324,11 +324,21 @@ export async function datosPersona(db, id) {
 
 /* --- Atribución: qué anuncio trajo a la persona ------------------------------------- */
 
-const ATRIB = ['anuncio_id', 'nombre', 'campana', 'conjunto', 'origen', 'pagina', 'fecha'];
+const ATRIB = ['anuncio_id', 'nombre', 'campana', 'conjunto', 'origen', 'pagina', 'fecha', 'trafico'];
 export const SIN_PARAMETROS = 'Meta (sin parámetros)';
 
+/**
+ * Frío o retargeting, solo por el nombre (convención de Gravity: los conjuntos de
+ * retargeting llevan "RT" en el nombre). Retargeting si el conjunto o la campaña
+ * dicen RT (como palabra), retargeting o remarketing; si no, frío.
+ */
+const RT_RE = /(^|[^a-z0-9])(rt|retargeting|remarketing)([^a-z0-9]|$)/i;
+export function traficoDe(campana, conjunto) {
+  return RT_RE.test(String(conjunto || '')) || RT_RE.test(String(campana || '')) ? 'retargeting' : 'frio';
+}
+
 /** Nombre de anuncio para comparar: minúsculas, un solo espacio, sin " - Copia". */
-const normAd = (s) =>
+export const normAd = (s) =>
   String(s || '')
     .toLowerCase()
     .replace(/\s+/g, ' ')
@@ -447,6 +457,7 @@ async function atribuciones(db, personas, bots, pagos) {
         origen: 'bot',
         pagina: null,
         fecha: b.creado || null,
+        trafico: traficoDe(b.ba_campana || a.campana, a.conjunto),
       });
       continue;
     }
@@ -466,6 +477,7 @@ async function atribuciones(db, personas, bots, pagos) {
       origen: 'web',
       pagina: s.pagina_entrada || null,
       fecha: s.inicio || null,
+      trafico: traficoDe(a?.campana || s.utm_campaign, a?.conjunto || s.utm_term),
     });
   }
   return res;
@@ -588,7 +600,7 @@ async function recalcularTanda(db, ids) {
       estado = b?.cita_estado === 'cancelada' ? 'cancelo' : b && b.cita_inicio < t ? 'cita_realizada' : 'agendado';
     }
     else if (bot.some((b) => b.modo === 'cerrado' || b.modo === 'silencio') || etiquetas.includes('no_paciente')) estado = 'cerrado';
-    else if (etiquetas.some((e) => listoTags.includes(e)) || eligioHorario || fase >= 4) estado = 'listo';
+    else if (etiquetas.some((e) => listoTags.includes(e)) || eligioHorario || fase >= (cfg.fase_listo ?? 4)) estado = 'listo';
     else if (fase >= (cfg.calificado ?? 2) || quiz) estado = 'calificado';
     else if (bot.length) estado = 'conversando';
     else estado = 'nuevo';
@@ -617,10 +629,10 @@ async function recalcularTanda(db, ids) {
       db
         .prepare(
           `UPDATE crm_persona SET estado = ?, temperatura = ?, nombre = ?, ultima_actividad = ?, anuncio_id = ?, anuncio_nombre = ?,
-             anuncio_campana = ?, anuncio_conjunto = ?, anuncio_origen = ?, anuncio_pagina = ?, anuncio_fecha = ? WHERE id = ?`
+             anuncio_campana = ?, anuncio_conjunto = ?, anuncio_origen = ?, anuncio_pagina = ?, anuncio_fecha = ?, anuncio_trafico = ? WHERE id = ?`
         )
-        // Sin anuncio: origen '' (calculada), para no volver a buscarla en atribuirPendientes.
-        .bind(estado, temperatura, nombre, actividad, ...ATRIB.map((k) => atrib.get(p.id)?.[k] ?? (k === 'origen' ? '' : null)), p.id)
+        // Sin anuncio: origen '' (calculada), para no volver a buscarla en atribuirPendientes, y tráfico orgánico.
+        .bind(estado, temperatura, nombre, actividad, ...ATRIB.map((k) => atrib.get(p.id)?.[k] ?? (k === 'origen' ? '' : k === 'trafico' ? 'organico' : null)), p.id)
     );
   }
   await enTandas(db, stmts);

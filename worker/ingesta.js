@@ -125,8 +125,19 @@ export async function ingesta(request, env, ctx, url) {
 
 /* --- Bot ---------------------------------------------------------------------- */
 
-// Fases de texto del bot de Gravity → número (mismo orden que clientes.config.fases).
-const FASE_GRAVITY = { nuevo: 0, problema: 1, problema_otro: 1, intentos: 2, fuente: 3, instagram: 4, fin: 5 };
+// Fases de texto de Cleo (bot de Gravity) → número (mismo orden que clientes.config.fases).
+// Dos caminos que se juntan en la invitación: guion (problema → intentos → fuente → instagram) y
+// quiz (plan_objetivo → plan_cuello). fin = terminó o lo toma una persona (queda en el nivel de la invitación).
+export const FASE_GRAVITY = {
+  nuevo: 0,
+  problema: 1, problema_otro: 1, plan_objetivo: 1,
+  intentos: 2, plan_cuello: 2,
+  fuente: 3,
+  instagram: 4,
+  invitacion: 5, fin: 5,
+  agendar: 6,
+  agendada: 7,
+};
 
 const UPSERT_CONTACTO = `
 INSERT INTO bot_contacto (cliente, contacto, canal, nombre, origen, fase, fase_txt, modo, etiquetas,

@@ -153,6 +153,56 @@ export function embudo(pasos: { nombre: string; n: number; quedan?: number }[]) 
     .join('')}</ol>`;
 }
 
+/**
+ * Embudo semanal (GET /api/agencia/embudo): por paso, cuántos llegaron, la tasa contra el paso
+ * anterior, la base (promedio de las 4 semanas anteriores), el desvío y la tasa de las 5 semanas.
+ * Resalta el cuello de la semana y el paso más débil de la cadena.
+ */
+export function embudoSemanal(pasos: any[], marca: { cuello?: string | null; estructural?: string | null }) {
+  if (!pasos.some((p) => p.n)) return '<p class="vacio">Sin gente en este embudo esa semana.</p>';
+  const pc = (v: number | null) => (v == null ? '—' : `${num(v * 100, v < 0.1 ? 1 : 0)} %`);
+  // Las barras de Meta se miden contra las impresiones; las propias, contra el primer paso propio.
+  const topeMeta = Math.max(1, ...pasos.filter((p) => p.fuente === 'meta').map((p) => p.n || 0));
+  const topePropio = pasos.find((p) => p.fuente !== 'meta' && p.n)?.n || 1;
+  const filas = pasos
+    .map((p) => {
+      const meta = p.fuente === 'meta';
+      const ancho = p.n == null ? 0 : Math.max(1.5, (p.n / (meta ? topeMeta : topePropio)) * 100);
+      const pp = p.desvio == null ? null : p.desvio * 100;
+      const clase = pp == null || Math.abs(pp) < 2 ? '' : pp > 0 ? 'delta--bien' : 'delta--mal';
+      const serie = (p.serie_tasa || []).filter((x: number | null) => x != null);
+      const nota =
+        p.n == null && p.desde
+          ? `Se mide desde el ${p.desde.slice(8, 10)}/${p.desde.slice(5, 7)}`
+          : p.meta_parcial
+            ? 'Más que lo que contó Meta: Meta manda una vez por día y todavía no mandó todos los días de la semana'
+            : p.tarde && p.tasa != null && !p.comparable && !p.pocos
+            ? 'Todavía no se compara: tarda un par de semanas en pasar'
+            : p.pocos
+              ? 'Pocos datos esta semana para comparar'
+              : '';
+      const tip = `<b>${esc(p.nombre)}</b><br>${p.n == null ? 'Sin dato' : `${num(p.n)}${meta ? '' : ' personas'}`}${
+        p.tasa != null ? `<br>${pc(p.tasa)} de los del paso anterior` : ''
+      }${p.base != null ? `<br>Promedio de las 4 semanas anteriores: ${pc(p.base)}` : ''}${
+        p.perdidos_de_mas > 0 ? `<br>Se perdieron ${num(p.perdidos_de_mas)} de más contra lo normal` : ''
+      }${nota ? `<br><i>${esc(nota)}</i>` : ''}`;
+      return `<li class="es${p.id === marca.cuello ? ' es--cuello' : ''}${p.id === marca.estructural ? ' es--debil' : ''}${p.n == null ? ' es--vacio' : ''}" data-tip="${esc(tip)}">
+        <span class="es__nombre">${esc(p.nombre)}${meta ? '<span class="tag tag--ad">Meta</span>' : ''}${p.id === marca.cuello ? '<span class="tag tag--aviso">Cuello</span>' : ''}</span>
+        <span class="embudo__pista"><span class="embudo__barra${meta ? ' embudo__barra--meta' : ''}" style="width:${ancho}%"></span></span>
+        <span class="es__n">${p.n == null ? '—' : num(p.n)}</span>
+        <span class="es__tasa">${pc(p.tasa)}</span>
+        <span class="es__base">${pc(p.base)}</span>
+        <span class="es__delta">${pp == null ? '' : `<span class="delta ${clase}">${pp > 0 ? '+' : ''}${num(pp, 0)} pp</span>`}</span>
+        <span class="es__spark">${serie.length >= 2 ? sparkline(serie) : ''}</span>
+      </li>`;
+    })
+    .join('');
+  return `<ol class="es-lista">
+    <li class="es es--cab" aria-hidden="true"><span>Paso</span><span class="embudo__pista"></span><span class="es__n">Gente</span><span class="es__tasa">Pasó</span><span class="es__base">Promedio</span><span class="es__delta">Desvío</span><span class="es__spark">5 semanas</span></li>
+    ${filas}
+  </ol>`;
+}
+
 /** Barras horizontales por categoría (una sola serie, ordenadas). */
 export function barrasH(filas: { nombre: string; n: number; extra?: string }[], max?: number) {
   if (!filas.length) return '<p class="vacio">Sin datos.</p>';
