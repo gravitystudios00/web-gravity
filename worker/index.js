@@ -34,7 +34,7 @@ import { empty, readJson, sameOrigin, text, PHONE_RE, N8N_LEADS } from './util.j
 import { metaEvent, sitePageUrl } from './meta.js';
 import { readInvitee } from './calendly.js';
 import { handleRecurso } from './recurso/routes.js';
-import { recibirEventos, identificar, vidDe, limpiar } from './tracking.js';
+import { recibirEventos, identificar, vidDe, limpiar, decodificarUtm } from './tracking.js';
 import { panel } from './panel.js';
 import { ingesta } from './ingesta.js';
 import { agencia } from './agencia.js';
@@ -185,9 +185,12 @@ async function saveLead(request, env, ctx, url) {
 
   const utm = {};
   for (const k of ['source', 'medium', 'campaign', 'content', 'term']) {
-    const v = text(body?.utm?.[k], 150);
+    // Decodificados ("QUIZ+FUNNEL+-+6%2F12" → "QUIZ FUNNEL - 6/12"), igual que en el registro de visitas.
+    const v = decodificarUtm(text(body?.utm?.[k], 300))?.slice(0, 150);
     if (v) utm[k] = v;
   }
+  // ad_id={{ad.id}} de la URL del anuncio, si vino.
+  const adId = /^\d{5,25}$/.test(body?.ad_id || '') ? body.ad_id : undefined;
 
   const lead = {
     received_at: new Date().toISOString(),
@@ -200,6 +203,7 @@ async function saveLead(request, env, ctx, url) {
     // La referencia que va al final del mensaje de WhatsApp.
     ref: `PG-${answers.cuello}-${answers.momento}`,
     utm,
+    ad_id: adId,
     fbclid: text(body?.fbclid, 500) || undefined,
     country: request.cf?.country,
   };
@@ -212,7 +216,8 @@ async function saveLead(request, env, ctx, url) {
       nombre: name,
       telefono: phone,
       instagram,
-      datos: { quiz: answers, temperatura: lead.temperature, ref: lead.ref, quiz_at: lead.received_at },
+      // Los UTM y el anuncio con que llegó al formulario: respaldo de la atribución si el navegador no se pudo unir a sus visitas.
+      datos: { quiz: answers, temperatura: lead.temperature, ref: lead.ref, quiz_at: lead.received_at, utm, ad_id: adId },
     })
   );
   return new Response(null, { status: 204 });

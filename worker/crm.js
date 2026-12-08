@@ -362,6 +362,36 @@ function anuncioPorNombre(catalogo, s) {
 }
 
 /**
+ * Los UTM que mandó el formulario del quiz (personas.datos.utm), como una visita más:
+ * respaldo para cuando el navegador no se pudo unir a sus sesiones (sin vid).
+ * Si sí se unió, es la misma visita y gana la más vieja.
+ */
+function visitasDelFormulario(webs) {
+  const out = [];
+  for (const w of webs) {
+    let d = {};
+    try {
+      d = JSON.parse(w.datos || '{}');
+    } catch {}
+    const u = d.utm || {};
+    const pago = u.medium === 'paid' || d.ad_id || (u.source === 'meta' && !u.medium);
+    if (!pago) continue;
+    out.push({
+      pid: w.pid,
+      inicio: String(d.quiz_at || w.creado || '').replace('T', ' ').slice(0, 19),
+      pagina_entrada: '/plan',
+      utm_source: u.source || null,
+      utm_medium: u.medium || null,
+      utm_campaign: u.campaign || null,
+      utm_term: u.term || null,
+      utm_content: u.content || null,
+      ad_id: d.ad_id || null,
+    });
+  }
+  return out;
+}
+
+/**
  * Atribución de cada persona (Map pid → {anuncio_id, nombre, campana, conjunto, origen, pagina, fecha}):
  *  1. bot: el anuncio de Click to WhatsApp del primer contacto que lo tenga (exacto).
  *  2. web: la visita paga más vieja (utm_medium = 'paid' o ad_id) de cualquiera de sus navegadores;
@@ -528,7 +558,7 @@ async function recalcularTanda(db, ids) {
   ).map((r) => r.results);
   const cfgs = new Map(clientes.map((c) => [c.slug, JSON.parse(c.config || '{}')]));
   const de = (lista, pid) => lista.filter((x) => x.pid === pid);
-  const atrib = await atribuciones(db, personas, bots, pagos);
+  const atrib = await atribuciones(db, personas, bots, [...pagos, ...visitasDelFormulario(webs)]);
   const t = ahora();
   const stmts = [];
   for (const p of personas) {

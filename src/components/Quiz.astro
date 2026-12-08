@@ -1215,6 +1215,11 @@ const avatars = [guillermo, carolina].filter((c) => c.photo);
         term: v.utm_term,
       },
       fbclid: v.fbclid,
+      ad_id: v.ad_id,
+      // El navegador y la visita: el Worker une el formulario con sus sesiones (UTM) aunque
+      // el navegador interno de Instagram no mande la cookie g_vid.
+      vid: v.vid,
+      sid: (window as any).gSesion?.id,
       website: field('website').value,
     };
 

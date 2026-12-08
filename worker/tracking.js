@@ -233,7 +233,9 @@ export async function recibirEventos(request, env, url) {
  * @param {object} [d.datos]  se suma a lo que ya había (respuestas del quiz, reserva…)
  */
 export async function identificar(env, vid, d) {
-  if (!env.DB || !ID_RE.test(vid || '')) return;
+  if (!env.DB) return;
+  // Sin vid (no llegó ni en el body ni en la cookie) igual se guarda la persona: es la única copia del formulario.
+  if (!ID_RE.test(vid || '')) vid = '';
   const db = env.DB;
   try {
     // Usuario del recurso que llega sin datos (retoma o completa la encuesta):
@@ -249,8 +251,8 @@ export async function identificar(env, vid, d) {
     const email = d.email ? String(d.email).trim().toLowerCase().slice(0, 254) : null;
 
     // El visitante puede no existir todavía (dejó datos antes de que llegara su primera tanda).
-    await db.prepare('INSERT OR IGNORE INTO visitantes (vid) VALUES (?)').bind(vid).run();
-    const actual = await db.prepare('SELECT persona_id FROM visitantes WHERE vid = ?').bind(vid).first('persona_id');
+    if (vid) await db.prepare('INSERT OR IGNORE INTO visitantes (vid) VALUES (?)').bind(vid).run();
+    const actual = vid ? await db.prepare('SELECT persona_id FROM visitantes WHERE vid = ?').bind(vid).first('persona_id') : null;
 
     const buscar = async (col, val) =>
       val ? db.prepare(`SELECT * FROM personas WHERE ${col} = ? ORDER BY id LIMIT 1`).bind(val).first() : null;
@@ -293,7 +295,8 @@ export async function identificar(env, vid, d) {
 
     // Si este navegador era otra persona, se juntan las dos.
     if (actual && actual !== p.id) await unir(db, actual, p.id);
-    await db.prepare('UPDATE visitantes SET persona_id = ? WHERE vid = ?').bind(p.id, vid).run();
+    if (vid) await db.prepare('UPDATE visitantes SET persona_id = ? WHERE vid = ?').bind(p.id, vid).run();
+    else console.log(`identificar sin vid (${d.origen}): persona ${p.id}`);
     // CRM del super panel: la persona de la web se suma a su perfil de Gravity.
     await vincularWeb(env, p.id);
   } catch (err) {
