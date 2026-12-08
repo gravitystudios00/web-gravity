@@ -3,7 +3,7 @@
  * El código del usuario se guarda en localStorage (y llega por ?u= desde el
  * link de Cleo): con él se retoma todo lo generado.
  */
-import { recurso, nudgeMessage } from '../../data/recurso';
+import { recurso, nudgeMessage, type Motivo } from '../../data/recurso';
 import { renderMarkdown, plainText } from './md';
 
 type Tipo = 'oferta' | 'avatar' | 'guion';
@@ -52,12 +52,36 @@ const storage = {
       localStorage.setItem(KEY, v);
     } catch {}
   },
+  /** Marca `k` como visto; devuelve si ya estaba visto. */
   flag: (k: string) => {
     try {
       if (localStorage.getItem(`${KEY}_${k}`)) return true;
       localStorage.setItem(`${KEY}_${k}`, '1');
     } catch {}
     return false;
+  },
+  has: (k: string) => {
+    try {
+      return !!localStorage.getItem(`${KEY}_${k}`);
+    } catch {
+      return false;
+    }
+  },
+};
+
+/** Lo de esta visita (pestaña): cuántos carteles vio, si ya estaba adentro. */
+const visita = {
+  get: (k: string) => {
+    try {
+      return sessionStorage.getItem(`${KEY}_${k}`);
+    } catch {
+      return null;
+    }
+  },
+  set: (k: string, v = '1') => {
+    try {
+      sessionStorage.setItem(`${KEY}_${k}`, v);
+    } catch {}
   },
 };
 
@@ -97,42 +121,142 @@ function scrollToApp() {
 
 /* --- WhatsApp ------------------------------------------------------------- */
 
-function waHref() {
+/**
+ * Qué pide el mensaje según de dónde se toca (data-wa = origen, que también
+ * va al panel). Lo que no está acá pide el diagnóstico gratis.
+ */
+const MOTIVO: Record<string, Motivo> = {
+  exclusivo: 'exclusivo',
+  limite: 'limite',
+  limite_cartel: 'limite',
+  copiar: 'clon',
+  espera: 'pacientes',
+  avatar: 'pacientes',
+  regreso: 'pacientes',
+  fin_oferta: 'pacientes',
+  fin_avatar: 'pacientes',
+  fin_guion: 'pacientes',
+};
+
+function waHref(origen?: string) {
   const e = estado?.encuesta;
   const estrella = e?.servicios.filter((s) => s.estrella).map((s) => s.nombre).join(' y ') || '';
-  const msg = nudgeMessage(estado?.nombre || '', e?.profesion || '', estrella);
+  const msg = nudgeMessage(estado?.nombre || '', e?.profesion || '', estrella, MOTIVO[origen || ''] || 'diagnostico');
   return `https://wa.me/${root.dataset.phone}?text=${encodeURIComponent(msg)}`;
 }
 
 function refreshWa() {
-  document.querySelectorAll<HTMLAnchorElement>('[data-wa]').forEach((a) => (a.href = waHref()));
+  document.querySelectorAll<HTMLAnchorElement>('[data-wa]').forEach((a) => (a.href = waHref(a.dataset.wa)));
 }
 
 document.addEventListener('click', (e) => {
   const a = (e.target as HTMLElement).closest<HTMLAnchorElement>('[data-wa]');
   if (!a) return;
-  a.href = waHref();
+  a.href = waHref(a.dataset.wa);
   logEvento('whatsapp_click', a.dataset.wa);
   track('whatsapp_click', { source: `recurso_${a.dataset.wa}` });
   if (nudge.open) nudge.close();
+  if (a.closest('[data-toast]')) ocultarAviso();
 });
 
-/** El cartel sale una sola vez por momento (oferta, primer guion). */
-function abrirCartel(momento: string) {
-  if (storage.flag(`cartel_${momento}`)) return;
+/*
+ * Para que no moleste:
+ * - Carteles (tapan la pantalla): cada uno una vez por médico y como mucho
+ *   MAX_CARTELES por visita. Si ya no entra, queda lo que está en la página.
+ * - Avisos chicos: uno por vez, una vez por médico, nunca con un cartel
+ *   abierto ni a menos de PAUSA_AVISOS de otro cartel o aviso.
+ */
+const MAX_CARTELES = 2;
+const PAUSA_AVISOS = 45_000;
+let ultimoAviso = 0;
+
+type Cartel = keyof typeof recurso.contactos.carteles;
+type Aviso = keyof typeof recurso.contactos.avisos;
+const ORIGEN_CARTEL: Record<Cartel, string> = { oferta: 'cartel', completo: 'exclusivo', limite: 'limite_cartel' };
+let cartelActual: Cartel = 'oferta';
+
+function abrirCartel(m: Cartel) {
+  const vistos = Number(visita.get('carteles') || 0);
+  if (nudge.open || vistos >= MAX_CARTELES || storage.flag(`cartel_${m}`)) return;
+  visita.set('carteles', String(vistos + 1));
+  cartelActual = m;
+  const c = recurso.contactos.carteles[m];
+  $('[data-nudge-title]', nudge).textContent = c.title;
+  $('[data-nudge-text]', nudge).textContent = c.text;
+  const cta = $<HTMLAnchorElement>('[data-nudge-cta]', nudge);
+  cta.textContent = c.button;
+  cta.dataset.wa = ORIGEN_CARTEL[m];
+  const note = $('[data-nudge-note]', nudge);
+  note.textContent = c.note;
+  note.hidden = !c.note;
+  $('[data-nudge-close]', nudge).textContent = c.dismiss;
   refreshWa();
+  ocultarAviso();
+  ultimoAviso = Date.now();
   setTimeout(() => {
-    nudge.showModal();
-    logEvento('cartel_visto', momento);
+    if (!nudge.open) nudge.showModal();
+    logEvento('cartel_visto', m);
   }, 900);
 }
 
-document.querySelector('[data-nudge-close]')!.addEventListener('click', () => {
+$('[data-nudge-close]', nudge).addEventListener('click', () => {
   nudge.close();
-  logEvento('cartel_cerrado');
+  logEvento('cartel_cerrado', cartelActual);
 });
 nudge.addEventListener('click', (e) => {
   if (e.target === nudge) nudge.close();
+});
+nudge.addEventListener('close', () => (ultimoAviso = Date.now()));
+
+/* Aviso chico abajo (no tapa nada y se va solo). */
+const toast = document.querySelector<HTMLElement>('[data-toast]')!;
+let avisoActual: Aviso = 'avatar';
+let avisoTimer = 0;
+
+function aviso(m: Aviso) {
+  if (nudge.open || !toast.hidden || Date.now() - ultimoAviso < PAUSA_AVISOS || storage.flag(`aviso_${m}`)) return;
+  avisoActual = m;
+  const a = recurso.contactos.avisos[m];
+  $('[data-toast-text]', toast).textContent = a.text;
+  const cta = $<HTMLAnchorElement>('[data-toast-cta]', toast);
+  cta.textContent = a.button;
+  cta.dataset.wa = m;
+  refreshWa();
+  toast.hidden = false;
+  floating.hidden = true;
+  ultimoAviso = Date.now();
+  logEvento('cartel_visto', `aviso_${m}`);
+  clearTimeout(avisoTimer);
+  avisoTimer = window.setTimeout(ocultarAviso, 12_000);
+}
+
+function ocultarAviso() {
+  if (toast.hidden) return;
+  clearTimeout(avisoTimer);
+  toast.hidden = true;
+  floating.hidden = !views.gate.hidden;
+}
+
+$('[data-toast-close]', toast).addEventListener('click', () => {
+  ocultarAviso();
+  logEvento('cartel_cerrado', `aviso_${avisoActual}`);
+});
+
+/* Tarjeta mientras se genera: solo la primera vez. */
+const espera = $('[data-espera]');
+
+/* Banner cuando vuelve otro día con su link. */
+const regreso = $('[data-regreso]');
+function mostrarRegreso() {
+  if (!estado?.generaciones.some((g) => g.tipo === 'guion') || storage.flag('regreso')) return;
+  $('[data-regreso-text]', regreso).textContent = recurso.contactos.regreso.text.replace('{x}', estado.nombre.split(/\s+/)[0]);
+  refreshWa();
+  regreso.hidden = false;
+  logEvento('cartel_visto', 'regreso');
+}
+$('[data-regreso-close]', regreso).addEventListener('click', () => {
+  regreso.hidden = true;
+  logEvento('cartel_cerrado', 'regreso');
 });
 
 /* --- 1. Datos ------------------------------------------------------------- */
@@ -341,6 +465,7 @@ function renderPanel() {
     if (gen) {
       $('[data-md]', el).innerHTML = renderMarkdown(gen.texto);
       $('[data-bar]', el).hidden = false;
+      $('[data-fin]', el).hidden = false;
       $<HTMLButtonElement>('[data-again]', el).hidden = estado.restantes[tipo] <= 0;
     }
   }
@@ -400,6 +525,8 @@ root.addEventListener('click', async (e) => {
     b.textContent = '¡Copiado!';
     setTimeout(() => (b.textContent = 'Copiar'), 1600);
     logEvento('copiar', gen.tipo);
+    // Copiar un guion = lo va a grabar: el momento de ofrecer el clon.
+    if (gen.tipo === 'guion') setTimeout(() => aviso('copiar'), 1200);
   }
   if (t.closest('[data-print]') && gen) {
     const step = box.closest<HTMLElement>('.rstep')!;
@@ -408,6 +535,7 @@ root.addEventListener('click', async (e) => {
     box.classList.add('is-printing');
     if (box instanceof HTMLDetailsElement) box.open = true;
     logEvento('descargar', gen.tipo);
+    imprimio = true;
     print();
   }
   if (t.closest('[data-again]')) {
@@ -418,9 +546,12 @@ root.addEventListener('click', async (e) => {
   if (go) generar(go.dataset.generate as Tipo);
 });
 
+let imprimio = false;
 addEventListener('afterprint', () => {
   document.body.classList.remove('is-printing');
   document.querySelectorAll('.is-printing').forEach((el) => el.classList.remove('is-printing'));
+  if (imprimio) setTimeout(() => aviso('copiar'), 800);
+  imprimio = false;
 });
 
 /* --- Generar (texto en vivo) ---------------------------------------------- */
@@ -445,6 +576,7 @@ async function generar(tipo: Tipo) {
     card = guionCard({ id: 0, tipo, formato: body.formato as string, servicio: body.servicio as string, texto: '' }, true);
     $('[data-title]', card).textContent = 'Escribiendo…';
     $('[data-bar]', card).hidden = true;
+    $('[data-fin]', card).hidden = true;
     guionList.prepend(card);
     guionList.querySelectorAll<HTMLDetailsElement>('.rguion').forEach((d) => d !== card && (d.open = false));
     md = $('[data-md]', card);
@@ -452,10 +584,20 @@ async function generar(tipo: Tipo) {
     const out = $('[data-out]', step);
     out.hidden = false;
     $('[data-bar]', step).hidden = true;
+    $('[data-fin]', step).hidden = true;
     md = $('[data-md]', step);
     md.innerHTML = '';
   }
   md.classList.add('is-streaming');
+
+  // La primera espera (cerca de un minuto, mirando la pantalla): tarjeta de contacto.
+  if (!storage.flag('espera')) {
+    $('[data-espera-kicker]', espera).textContent = recurso.contactos.espera.kicker[tipo];
+    (tipo === 'guion' ? loading : $('[data-out]', step)).after(espera);
+    refreshWa();
+    espera.hidden = false;
+    logEvento('cartel_visto', 'espera');
+  }
   track('recurso_generar', { tipo });
 
   let texto = '';
@@ -475,6 +617,7 @@ async function generar(tipo: Tipo) {
       const data = await res.json().catch(() => ({}));
       if (data.error === 'limite') {
         estado.restantes = data.restantes;
+        if (tipo === 'guion') abrirCartel('limite');
         throw new Error('Llegaste al límite gratis.');
       }
       throw new Error(data.error || 'No pudimos generarlo. Probá de nuevo.');
@@ -520,8 +663,12 @@ async function generar(tipo: Tipo) {
     renderPanel();
     track(`recurso_${tipo}_ok`);
 
-    if (tipo === 'oferta') abrirCartel('oferta');
-    if (tipo === 'guion' && estado.generaciones.filter((g) => g.tipo === 'guion').length === 1) abrirCartel('guion');
+    // Un solo cartel por generación; manda el más importante.
+    const completo = !!ultimo('oferta') && !!ultimo('avatar') && estado.generaciones.some((g) => g.tipo === 'guion');
+    if (tipo === 'guion' && estado.restantes.guion <= 0) abrirCartel('limite');
+    else if (completo) abrirCartel('completo');
+    else if (tipo === 'oferta') abrirCartel('oferta');
+    else if (tipo === 'avatar') setTimeout(() => aviso('avatar'), 1500);
   } catch (err: any) {
     md.classList.remove('is-streaming');
     card?.remove();
@@ -532,6 +679,7 @@ async function generar(tipo: Tipo) {
   } finally {
     if (frame) cancelAnimationFrame(frame);
     loading.hidden = true;
+    espera.hidden = true;
     go.disabled = false;
     generando = false;
   }
@@ -549,6 +697,9 @@ async function iniciar() {
     history.replaceState(null, '', location.pathname + (s ? `?${s}` : '') + location.hash);
   }
   codigo = storage.get();
+  // Vuelve = ya tenía su código y no es una recarga de esta misma visita.
+  const vuelve = !!codigo && !visita.get('activa');
+  visita.set('activa');
 
   if (codigo) {
     try {
@@ -557,6 +708,7 @@ async function iniciar() {
       if (estado.encuesta) {
         renderPanel();
         show('panel');
+        if (vuelve) mostrarRegreso();
       } else {
         fillSurvey(null);
         show('survey');

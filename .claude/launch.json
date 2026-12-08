@@ -11,6 +11,17 @@
       "port": 4321
     },
     {
+      "name": "recurso-local",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "wrangler", "dev", "--port", "8788",
+        "--var", "OPENAI_URL:http://127.0.0.1:8799/v1/responses",
+        "--var", "OPENAI_API_KEY:local-test",
+        "--var", "N8N_LEADS_URL:http://127.0.0.1:8799/n8n"
+      ],
+      "port": 8788
+    },
+    {
       "name": "panel-local",
       "url": "http://localhost:8787",
       "port": 8787

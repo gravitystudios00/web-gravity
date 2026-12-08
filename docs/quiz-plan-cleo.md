@@ -212,6 +212,18 @@ Desde el 26/11/2026, el quiz de `/plan` promete **"el sistema para conseguir tus
 - Si el médico ya usó el recurso y vuelve a preguntar, en la administración está su **link para retomar**, con la forma `…/recurso/?u=<código>`. Ese link le abre todo lo que generó, sin volver a registrarse.
 - Cuando el médico se registra en el recurso, llega otro lead al mismo webhook de n8n con **`"source": "recurso"`**, con `email` y `resume_url` (el link para retomar). El workflow "Gravity · Leads quiz" lo tiene que aceptar y guardarlo en la misma hoja (columna "Origen").
 
+### Mensajes que llegan desde el recurso (NUEVO, 08/12/2026)
+
+Los botones de WhatsApp del recurso mandan un mensaje ya escrito. Todos empiezan con `Hola! Soy <nombre>, <especialidad>.` y nombran "el recurso", así Cleo sabe de dónde viene. Según el botón, pide una cosa distinta:
+
+| Termina con… | De dónde viene | Qué hacer |
+|---|---|---|
+| "…**Completé el recurso**… y quiero mi reunión gratis para el plan de acción." | Cartel exclusivo, al terminar el recurso (oferta + paciente ideal + guion). | **Lead caliente.** Le prometimos una reunión de 30 minutos con un especialista y un plan de acción para sus primeras 10 ventas, "solo para quienes completaron el recurso". Mandar el Calendly enseguida. |
+| "…Usé mis 6 guiones gratis… un mes de guiones grabados con mi clon de IA." | Cartel o tarjeta al llegar al límite de guiones. | Quiere más: explicar el servicio de clon de IA e invitar a la reunión. |
+| "…quiero saber cómo grabarlos con mi clon de IA." | Aviso al copiar un guion o descargar el PDF. | Interés en el clon: explicarlo e invitar a la reunión. |
+| "…quiero ayuda para conseguir más pacientes en mi consultorio." | Tarjeta mientras se genera, aviso del paciente ideal, final de cada texto o banner cuando vuelve. | Preguntar por su clínica e invitar a la auditoría. |
+| "…quiero el diagnóstico gratis de mi clínica." | Cartel después de la oferta y botón flotante "¿Hablamos?". | Igual que hasta ahora: diagnóstico e invitación a la auditoría. |
+
 ### Después del plan, en los 5 casos
 
 - Seguir la charla con la respuesta a la pregunta del mensaje 3, como Cleo ya lo hace hoy.
