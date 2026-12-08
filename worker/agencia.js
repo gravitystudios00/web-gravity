@@ -661,6 +661,14 @@ async function crm(db, cliente, p) {
     args.push(`%${q}%`, `%${q.replace(/^@/, '').replace(/^\+/, '')}%`);
   }
   const offset = Math.max(0, Number(p.get('offset')) || 0);
+  const orden = ORDEN_CRM[p.get('orden')] || ORDEN_CRM.actividad;
+  // Si el orden es por columnas propias de crm_persona, primero se eligen las 100 de la página y
+  // recién después se calculan las subconsultas (cierres, citas, fase) para esas 100: si no, SQLite
+  // las calcula para todas las personas antes de ordenar (cientos de miles de filas leídas por pedido).
+  const simple = /^p\.\w+ DESC$/.test(orden);
+  const desde = simple
+    ? `(SELECT p.* FROM crm_persona p WHERE ${where.join(' AND ')} ORDER BY ${orden} LIMIT 100 OFFSET ?) p`
+    : `crm_persona p WHERE ${where.join(' AND ')}`;
   const sql = `
     SELECT p.id, p.cliente, p.nombre, COALESCE(p.estado_manual, p.estado) AS estado, p.estado_manual IS NOT NULL AS manual,
       p.temperatura, p.ultima_actividad, p.creado, p.nota,
@@ -674,8 +682,8 @@ async function crm(db, cliente, p) {
       (SELECT z.resultado FROM crm_cierre z WHERE ${DE_P} ORDER BY z.fecha DESC, z.id DESC LIMIT 1) AS resultado,
       (SELECT c.inicio || '|' || COALESCE(c.asistencia, '') || '|' || COALESCE(c.estado, '') ${CITAS_P}
          ORDER BY c.inicio DESC LIMIT 1) AS cita
-    FROM crm_persona p WHERE ${where.join(' AND ')}
-    ORDER BY ${ORDEN_CRM[p.get('orden')] || ORDEN_CRM.actividad} LIMIT 100 OFFSET ?`;
+    FROM ${desde}
+    ORDER BY ${orden}${simple ? '' : ' LIMIT 100 OFFSET ?'}`;
   const personas = await todas(db, sql, ...args, offset);
   const total = await una(db, `SELECT COUNT(*) AS n FROM crm_persona p WHERE ${where.join(' AND ')}`, ...args);
   const conteo = await todas(
