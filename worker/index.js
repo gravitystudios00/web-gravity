@@ -210,17 +210,17 @@ async function saveLead(request, env, ctx, url) {
 
   // El lead se guarda solo en el panel (personas + CRM); de ahí se exporta.
   // Panel: este visitante ahora tiene nombre (y sus visitas anteriores también).
-  ctx.waitUntil(
-    identificar(env, vidDe(request, body), {
-      origen: 'quiz',
-      nombre: name,
-      telefono: phone,
-      instagram,
-      // Los UTM y el anuncio con que llegó al formulario: respaldo de la atribución si el navegador no se pudo unir a sus visitas.
-      datos: { quiz: answers, temperatura: lead.temperature, ref: lead.ref, quiz_at: lead.received_at, utm, ad_id: adId },
-    })
-  );
-  return new Response(null, { status: 204 });
+  // Se espera a que quede guardado: si la base falla (por ejemplo, llegó a su límite diario) se
+  // responde 503 y el quiz lo deja guardado en el navegador para reintentar (Quiz.astro, enviarLead).
+  const guardado = await identificar(env, vidDe(request, body), {
+    origen: 'quiz',
+    nombre: name,
+    telefono: phone,
+    instagram,
+    // Los UTM y el anuncio con que llegó al formulario: respaldo de la atribución si el navegador no se pudo unir a sus visitas.
+    datos: { quiz: answers, temperatura: lead.temperature, ref: lead.ref, quiz_at: lead.received_at, utm, ad_id: adId },
+  });
+  return new Response(null, { status: guardado ? 204 : 503 });
 }
 
 /* ---------------------------------------------------------------------------

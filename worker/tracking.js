@@ -231,9 +231,10 @@ export async function recibirEventos(request, env, url) {
  * @param {string} [d.mc]
  * @param {number} [d.recursoUsuarioId]
  * @param {object} [d.datos]  se suma a lo que ya había (respuestas del quiz, reserva…)
+ * @returns {Promise<number|null>} id de la persona guardada, o null si no se pudo guardar
  */
 export async function identificar(env, vid, d) {
-  if (!env.DB) return;
+  if (!env.DB) return null;
   // Sin vid (no llegó ni en el body ni en la cookie) igual se guarda la persona: es la única copia del formulario.
   if (!ID_RE.test(vid || '')) vid = '';
   const db = env.DB;
@@ -297,12 +298,14 @@ export async function identificar(env, vid, d) {
     if (actual && actual !== p.id) await unir(db, actual, p.id);
     if (vid) await db.prepare('UPDATE visitantes SET persona_id = ? WHERE vid = ?').bind(p.id, vid).run();
     else console.log(`identificar sin vid (${d.origen}): persona ${p.id}`);
-    // CRM del super panel: la persona de la web se suma a su perfil de Gravity.
+    // CRM del super panel: la persona de la web se suma a su perfil de Gravity (vincularWeb no tira errores).
     await vincularWeb(env, p.id);
+    return p.id;
   } catch (err) {
     // Que nunca rompa el quiz, el recurso ni Calendly por un problema del panel.
     // El panel es la única copia del lead: si no se pudo guardar, queda entero en los logs para cargarlo a mano.
     console.log(`identificar error (${d.origen}): ${err} · LEAD NO GUARDADO ${JSON.stringify({ vid, ...d })}`);
+    return null;
   }
 }
 
