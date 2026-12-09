@@ -26,6 +26,20 @@ export const telKey = (v) => {
   const d = String(v || '').replace(/\D/g, '');
   return d.length >= 8 ? d.slice(-10) : null;
 };
+/**
+ * Teléfono de un contacto del bot. Solo si el contacto ES un teléfono (+549…): los de Instagram (ig:…)
+ * y los de WhatsApp con nombre de usuario (wa:CO.1419…, WhatsApp no da el número) no lo son, y sus
+ * últimos 10 dígitos unirían a la persona con un teléfono que no existe.
+ */
+const telContacto = (contacto) => (/^\+?\d[\d\s-]*$/.test(String(contacto || '')) ? telKey(contacto) : null);
+/** Instagram que la persona le dijo al bot (Cleo lo guarda en datos.instagram). */
+const igDatos = (datos) => {
+  try {
+    return JSON.parse(datos || '{}').instagram || null;
+  } catch {
+    return null;
+  }
+};
 const igu = (v) => {
   const u = String(v || '').trim().replace(/^@/, '').toLowerCase();
   return /^[a-z0-9._]{2,30}$/.test(u) ? u : null;
@@ -206,7 +220,7 @@ export async function vincularBot(env, tocados) {
     const ig = c.contacto.startsWith('ig:');
     return {
       cliente: c.cliente,
-      ids: [['bot', c.contacto], ['tel', ig ? null : telKey(c.contacto)], ['igu', igu(c.usuario_ig)], ['cw', c.web_id]],
+      ids: [['bot', c.contacto], ['tel', ig ? null : telContacto(c.contacto)], ['igu', igu(c.usuario_ig || igDatos(c.datos))], ['cw', c.web_id]],
       nombre: c.nombre,
       actividad: max(c.ultimo_cliente_at, c.ultimo_humano_at, c.creado),
     };
@@ -214,7 +228,7 @@ export async function vincularBot(env, tocados) {
   // Gravity: las personas de la web con el mismo teléfono o código de Cleo entran en el mismo grupo.
   const gr = filas.filter((c) => c.cliente === 'gravity');
   if (gr.length) {
-    const tels = gr.map((c) => telKey(c.contacto)).filter(Boolean);
+    const tels = gr.map((c) => telContacto(c.contacto)).filter(Boolean);
     const cws = gr.map((c) => c.web_id).filter(Boolean);
     const web = await todas(
       db,
@@ -267,7 +281,7 @@ export async function vincularCitas(db, cliente, citaIds) {
     db,
     citas.map((c) => ({
       cliente,
-      ids: [['cita', c.id], ['bot', c.contacto], ['tel', telKey(c.telefono || c.contacto)]],
+      ids: [['cita', c.id], ['bot', c.contacto], ['tel', telKey(c.telefono) || telContacto(c.contacto)]],
       nombre: c.nombre,
       actividad: c.creado,
     }))

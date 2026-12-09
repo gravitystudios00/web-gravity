@@ -1231,14 +1231,11 @@ const avatars = [guillermo, carolina].filter((c) => c.photo);
       website: field('website').value,
     };
 
-    // No se espera la respuesta: si n8n tarda o falla, la persona igual sigue.
-    fetch('/api/lead', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(lead),
-      keepalive: true,
-    }).catch(() => {});
+    // No se espera la respuesta: la persona sigue igual. El lead queda guardado en el navegador
+    // hasta que el Worker confirma, y se reintenta (ver enviarLead).
+    enviarLead(lead);
     track('quiz_lead', { cuello: answers.cuello, momento: answers.momento });
+    (window as any).gLogFlush?.();
 
     const msg = quizMessage(lead.name, lead.instagram, answers);
     state.msg = msg;
@@ -1247,6 +1244,57 @@ const avatars = [guillermo, carolina].filter((c) => c.photo);
     state.converted = false;
     openFinal(true);
   });
+
+  /* --- Envío del lead, con reintentos -------------------------------------- */
+
+  // En el navegador de Instagram (iOS) a veces el pedido no sale: la app pasa a WhatsApp, se corta
+  // la conexión o se cierra la vista. Por eso el lead se guarda en el navegador y se borra recién
+  // cuando el Worker responde bien; si falla, se reintenta a los pocos segundos, al salir de la
+  // página (sendBeacon) y la próxima vez que abra cualquier página del quiz.
+  const PEND = 'g_lead_pend';
+  function enviarLead(lead: any, intento = 0) {
+    try {
+      localStorage.setItem(PEND, JSON.stringify({ lead, t: Date.now() }));
+    } catch {}
+    fetch('/api/lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(lead),
+      keepalive: true,
+    })
+      .then((r) => {
+        if (!r.ok && r.status >= 500) throw new Error(String(r.status));
+        // 2xx o un 4xx (datos rechazados): reintentar no cambiaría nada.
+        try {
+          localStorage.removeItem(PEND);
+        } catch {}
+      })
+      .catch(() => {
+        if (intento < 3) window.setTimeout(() => enviarLead(lead, intento + 1), 2000 * (intento + 1));
+      });
+  }
+
+  function leadPendiente() {
+    try {
+      const p = JSON.parse(localStorage.getItem(PEND) || 'null');
+      if (p?.lead && Date.now() - p.t < 7 * 864e5) return p.lead;
+      localStorage.removeItem(PEND);
+    } catch {}
+    return null;
+  }
+
+  // Al salir de la página (pasa a WhatsApp), lo que siga pendiente sale por sendBeacon, que el
+  // navegador manda aunque la página se cierre. Si llega dos veces, el Worker lo une por teléfono.
+  const beaconLead = () => {
+    const lead = leadPendiente();
+    if (lead && navigator.sendBeacon) navigator.sendBeacon('/api/lead', JSON.stringify(lead));
+  };
+  addEventListener('pagehide', beaconLead);
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && beaconLead());
+
+  // Un lead que quedó sin llegar en una visita anterior.
+  const viejo = leadPendiente();
+  if (viejo) enviarLead(viejo, 3);
 
   /* --- API de conversiones de Meta ---------------------------------------- */
 
