@@ -240,8 +240,10 @@ export const services: { title: string; text: string; media?: ServiceVideo | Ser
     },
   },
   {
-    title: 'Programas internos de IA',
-    text: 'Para tareas operativas que NADIE en el mercado utiliza.',
+    // Texto de Tomás (Notion: "Últimas correcciones de la web"). El "03" lo
+    // pone el componente.
+    title: 'Un panel que muestra dónde perdés pacientes',
+    text: 'Nuestro panel de control junta contenido, anuncios, chats, turnos y ventas en un solo lugar. No miramos likes: vemos en qué paso se te va la gente, lo corregimos y volvemos a medir, todas las semanas.',
   },
 ];
 
