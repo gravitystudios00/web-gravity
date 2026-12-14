@@ -6,6 +6,8 @@ En el servidor el proyecto va en **`/opt/gravity-proyectos/web-gravity`**. **`/o
 
 Sin claves ni tokens en este archivo: solo sus nombres y dónde viven.
 
+**Si estás en `/opt/gravity-proyectos/panel-metricas`** (el chat "Panel de Metricas": super panel y CRM), empezá por la **§11**. Es el mismo repo, en otra copia de trabajo.
+
 ---
 
 ## 1. Qué es y para qué sirve
@@ -296,3 +298,89 @@ Wrangler no está en `package.json`: lo baja `npx`.
 - `docker compose exec -T` se come el stdin del script: agregar `</dev/null`. Vale solo si se lee el Postgres de los bots, y con OK.
 
 **Para empezar en el servidor:** leé este archivo, después `docs/panel-agencia.md`, `docs/tracking-y-medicion.md` y `docs/quiz-plan-cleo.md`. Corré `git status -sb` y `git log -10` para ver si los commits de §7 ya llegaron. Recién ahí tocá código.
+
+## 11. Panel de métricas (super panel y CRM) en `/opt/gravity-proyectos/panel-metricas`
+
+Mudado el 14/12/2026 desde el chat "Panel de Metricas" del Book. Es para la sesión de Claude Code que siga el **super panel** (`gravity-studios.com/admin/`), el **CRM**, la pestaña **Embudo** y el **conector `/mcp`**. Todo lo de §5, §6, §9 y §10 vale igual acá.
+
+### Qué es
+
+- Una **copia de trabajo aparte del mismo repo `web-gravity`** (rama `main`). Otras sesiones trabajan en `/opt/gravity-proyectos/web-gravity` (web y quiz) y `/opt/gravity-proyectos/super-recurso` (recurso), todas sobre el mismo `main`. Antes de tocar algo: `git pull --rebase`. Commitear solo lo propio.
+- **`sync-redes`** es un enlace a `../publicacion`, el repo `publicacion-automatica-ig` que mudó otra sesión. Ahí está `metricas_panel.py`, el script que carga Instagram, TikTok/YouTube (Zernio), Notion y Meta Ads en el panel. El enlace está en `.git/info/exclude`. **No toques el resto de ese repo:** es el sistema de publicación y tiene su propio resumen (`sync-redes/RESUMEN-PARA-GRAVITY-BOT.md`).
+
+### Archivos del panel
+
+| Qué | Dónde |
+|---|---|
+| API del panel | `worker/agencia.js`, `agencia-embudo.js`, `agencia-tablas.js` |
+| CRM (unifica perfiles) | `worker/crm.js` |
+| Entrada de datos | `worker/ingesta.js` (`/api/ingesta/bot` desde n8n y `/api/ingesta/social` desde `metricas_panel.py`) |
+| Conector de Claude | `worker/mcp.js` |
+| Pantalla | `src/pages/admin/index.astro`, `src/components/admin/app.ts`, `graficos.ts`, `tabla.ts` |
+| Base | D1 `gravity-recurso`, `migrations/0001…0012` |
+| Docs | `docs/panel-agencia.md` (la referencia completa), `docs/panel-conector-claude.md`, `docs/panel-alta-claude.md` |
+| Sync de los bots | n8n "Bots · Panel sync" (`panel-sql.js`, `panel-tandas.js`), en `/opt/gravity-bot`. **No se toca desde acá** |
+
+### Cómo corre (nada de esto dependía del Book)
+
+- El panel es el Worker `web-gravity` en Cloudflare: se publica con cada push a `main`.
+- Los datos entran solos:
+  - n8n "Bots · Panel sync" cada 10 min;
+  - GitHub Actions "Metricas al super panel" (repo `publicacion-automatica-ig`), diario a las 08:30 ART y cada 4 h solo historias;
+  - la web, al instante.
+- El cron del Worker (07:00 UTC) limpia los visitantes viejos y los tokens del MCP, y actualiza la cotización.
+- **En el Book no había ninguna tarea programada ni proceso del panel.** Revisé el 14/12 el Programador de tareas de Windows, las tareas de Claude y los procesos `wrangler`, `astro` y `metricas`. No había nada que pasar al servidor ni que apagar. La Action sigue en GitHub, y moverla al cron del servidor solo tendría sentido si Juan lo pide, porque necesitaría todas sus claves (ver abajo).
+
+### Qué dependía del Book
+
+Lo mismo que en §8:
+- el login de wrangler;
+- las credenciales de GitHub;
+- `.dev.vars`;
+- PowerShell y `npx.cmd`;
+- `scripts/cargar-claves-panel.ps1`, que usa la ruta `C:\Claude\Publicacion Automatica IG` y `gh`. En el servidor, el repo de publicación está en `sync-redes/`.
+
+### Qué hay instalado y probado en el servidor (14/12/2026)
+
+- Node 22.22.1 y npm, con apt. `npm ci` y `npm run build` andan: 13 páginas en unos 8 s. Wrangler 4.173.1 por `npx`.
+- Prueba con `wrangler dev --local`, D1 local con las 12 migraciones y claves de prueba al azar en `.dev.vars`, que después se borraron junto con la base local:
+  - `/admin/` dio 200;
+  - `/api/agencia/{yo,clientes,resumen,embudo,anuncios,crm}` dieron 200 con el header `X-Admin-Key` y 401 sin él;
+  - `POST /api/ingesta/social` dio 200 con `X-Ingesta-Key` y 401 sin él.
+- `metricas_panel.py`, con el `.venv` de `sync-redes` (Python 3.14): `--help` anda, y `--seco --solo ads_dia` corre y saltea los anuncios porque falta `META_ADS_TOKEN`.
+- Para levantarlo de nuevo:
+  ```bash
+  cd /opt/gravity-proyectos/panel-metricas
+  printf 'ADMIN_KEY=%s\nINGESTA_KEY=%s\nN8N_LEADS_URL=http://127.0.0.1:9/\n' "$(openssl rand -hex 12)" "$(openssl rand -hex 12)" > .dev.vars
+  npx wrangler d1 migrations apply gravity-recurso --local
+  npx wrangler dev --port 8795 --local
+  ```
+  En otra terminal: `curl -H "X-Admin-Key: <la de .dev.vars>" localhost:8795/api/agencia/embudo?cliente=gravity`. Al terminar, borrar `.dev.vars` y `.wrangler/state`.
+
+### Credenciales que faltan en el servidor
+
+No están cargadas. Las carga Juan y nunca van en el repo ni en la bóveda.
+
+- **Cloudflare**: `wrangler whoami` dice "not authenticated". Hace falta `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`, con permisos Workers Scripts edit, D1 edit y account read, en un archivo de entorno con permisos 600 fuera del repo. Sin esto no se puede:
+  - leer la D1 real (`--remote`), ni ver el uso de D1 (`d1 info`);
+  - aplicar migraciones remotas, ni `wrangler deploy`/`tail`;
+  - probar el panel con datos reales (`wrangler dev --remote`).
+- **GitHub (push)**: falta una deploy key con escritura o `gh auth login`, más `git config --global user.name` y `user.email`. `web-gravity` es público, así que `git pull` sí anda; el push no. `publicacion-automatica-ig` es privado: ni pull ni push.
+- **Para correr `metricas_panel.py` de verdad**, solo si se mueve al servidor; hoy corre en GitHub Actions con estos secrets:
+  - `INGESTA_KEY`, `META_ADS_TOKEN`, `NOTION_TOKEN`, `CONFIG_URL`, `CONFIG_TOKEN`;
+  - `GRAVITY_IG_USER_ID`/`_ACCESS_TOKEN`, `GRAVITY_CLINICAS_IG_*`, `CARO_IG_*`, `GUILLERMO_IG_*`;
+  - `ZERNIO_API_KEY`, `GRAVITY_ZERNIO_API_KEY`.
+
+  Irían en `sync-redes/.env`, que es de la sesión de publicación: coordinarlo con ella.
+
+### Estado y pendientes del panel
+
+- En producción y verificado el 14/12:
+  - la pestaña Embudo, con el cuello de botella semanal y el corte frío/retargeting/orgánico;
+  - el CRM con el índice `unida_a` (la lista leía 2,3 M filas y ahora lee unas 7 mil);
+  - el CRM sin teléfonos falsos de los usuarios de WhatsApp;
+  - el reintento del lead del quiz, y el 503 cuando D1 falla.
+- Pendientes: los puntos 2, 4, 6 y 7 de §7. Los más del panel son:
+  - que Juan decida Workers Paid y la Action cada 3 o 4 h;
+  - la Fase 3 de Cleo (eventos y origen), que es del chat de los bots.
+- Plan de medición completo: `docs/panel-agencia.md` § "Embudo semanal y cuello de botella". El plan original quedó en el Book.
