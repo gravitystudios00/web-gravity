@@ -294,8 +294,9 @@ navegador (detecta el navegador interno de Instagram y Facebook).
   (como el quiz): en el navegador de Instagram la cookie a veces no viaja.
 - La sección final de la landing tiene id `cierre` (entra en `section_view`).
 
-**Leads:** el panel es la única fuente (personas + CRM de Gravity). Desde el
-08/12/2026 el quiz y el recurso ya no mandan el lead al webhook de n8n. Si el
+**Leads:** el panel es la fuente principal (personas + CRM de Gravity). Desde el
+09/12/2026 el quiz y el recurso mandan además una copia al webhook de n8n para el bot
+de WhatsApp (entre el 08/12 18:41 y el 09/12 no se mandó). Si el
 guardado falla, el lead queda entero en los logs del Worker (`LEAD NO GUARDADO`).
 
 **Qué muestra el panel:**

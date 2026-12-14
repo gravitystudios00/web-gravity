@@ -30,7 +30,7 @@
  * /admin/panel (worker/tracking.js y worker/panel.js). El quiz, el recurso y
  * Calendly además identifican al visitante (identificar) cuando deja datos.
  */
-import { empty, readJson, sameOrigin, text, PHONE_RE } from './util.js';
+import { empty, readJson, sameOrigin, text, PHONE_RE, enviarLeadN8n } from './util.js';
 import { metaEvent, sitePageUrl } from './meta.js';
 import { readInvitee } from './calendly.js';
 import { handleRecurso } from './recurso/routes.js';
@@ -208,7 +208,9 @@ async function saveLead(request, env, ctx, url) {
     country: request.cf?.country,
   };
 
-  // El lead se guarda solo en el panel (personas + CRM); de ahí se exporta.
+  // El lead se guarda en el panel (personas + CRM) y una copia va al bot de WhatsApp por n8n
+  // (util.js, enviarLeadN8n). Si el navegador reintenta, n8n no lo duplica.
+  ctx.waitUntil(enviarLeadN8n(env, lead));
   // Panel: este visitante ahora tiene nombre (y sus visitas anteriores también).
   // Se espera a que quede guardado: si la base falla (por ejemplo, llegó a su límite diario) se
   // responde 503 y el quiz lo deja guardado en el navegador para reintentar (Quiz.astro, enviarLead).

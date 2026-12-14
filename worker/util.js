@@ -41,5 +41,28 @@ export async function sha256(value) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/**
+ * Workflow "Gravity · Leads quiz" de n8n: recibe los leads del quiz y del recurso.
+ * El bot de WhatsApp (Cleo) los guarda en su tabla quiz_leads para saber el teléfono de quien le
+ * escribe con usuario de WhatsApp sin número. Se volvió a mandar el 09/12/2026 (pedido de Juan):
+ * el panel sigue siendo la fuente principal; esto es una copia para el bot.
+ */
+export const N8N_LEADS = 'https://n8n.gravity-studios.com/webhook/quiz-lead-36a69739';
+
+/** Manda el lead a n8n. Si falla, queda en los logs del Worker (Cloudflare → Workers → web-gravity → Logs). */
+export async function enviarLeadN8n(env, lead) {
+  try {
+    // N8N_LEADS_URL solo para pruebas locales.
+    const res = await fetch(env.N8N_LEADS_URL || N8N_LEADS, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(lead),
+    });
+    if (!res.ok) console.log(`LEAD NO ENVIADO AL BOT (n8n ${res.status}): ${JSON.stringify(lead)}`);
+  } catch (err) {
+    console.log(`LEAD NO ENVIADO AL BOT (${err}): ${JSON.stringify(lead)}`);
+  }
+}
+
 /** Teléfono en formato +<8 a 15 dígitos>. */
 export const PHONE_RE = /^\+\d{8,15}$/;

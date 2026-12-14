@@ -4,8 +4,10 @@
 > La web ya está hecha: este documento explica qué le llega a Cleo y qué tiene que
 > responder. Hay dos piezas para armar del lado del bot:
 >
-> 1. ~~Workflow "Gravity · Leads quiz"~~: **ya no se usa (08/12/2026).** El lead queda en el
->    panel (gravity-studios.com/admin, CRM de Gravity), que es la única fuente y se exporta a CSV.
+> 1. **Workflow "Gravity · Leads quiz"** (de nuevo desde el 09/12/2026): el lead queda en el panel
+>    (gravity-studios.com/admin, CRM de Gravity), que es la fuente principal, y una copia va a este
+>    webhook para que el bot de WhatsApp sepa el teléfono de quien le escribe con usuario sin número
+>    (tabla `quiz_leads` del bot).
 > 2. **Respuesta de Cleo al mensaje del quiz**: manda el plan que corresponde, etiqueta
 >    la charla y la lleva a agendar la auditoría.
 
@@ -212,7 +214,7 @@ Desde el 26/11/2026, el quiz de `/plan` promete **"el sistema para conseguir tus
 - Los `utm` sirven para ver en la administración (`/admin/recurso`) cuántos médicos llegaron desde Cleo.
 - Si el médico ya usó el recurso y vuelve a preguntar, en la administración está su **link para retomar**, con la forma `…/recurso/?u=<código>`. Ese link le abre todo lo que generó, sin volver a registrarse.
 - `cw` es el código del contacto (el mismo de los links a la landing): une la visita al recurso con la charla en el panel, aunque se registre con otro teléfono.
-- Cuando el médico se registra en el recurso, el lead queda en el panel (ya no se manda a n8n).
+- Cuando el médico se registra en el recurso, el lead queda en el panel y una copia va al mismo webhook de n8n con **`"source": "recurso"`**, `email` y `resume_url`.
 
 ### Mensajes que llegan desde el recurso (NUEVO, 08/12/2026)
 
@@ -250,10 +252,10 @@ Van en minúsculas, igual que las `web_*`.
 
 ## 6. Pieza 1: workflow "Gravity · Leads quiz" (webhook del formulario)
 
-> **Ya no se usa (08/12/2026).** La web dejó de mandar los leads a este webhook: el panel es
-> la única fuente. Lo de abajo queda como referencia.
+> **Se usa de nuevo desde el 09/12/2026** (entre el 08/12 18:41 y el 09/12 no se mandó). El panel
+> es la fuente principal; esto es la copia para el bot (`worker/util.js`, `enviarLeadN8n`).
 
-**URL que usaba la web**:
+**URL que usa la web**:
 
 ```
 POST https://n8n.gravity-studios.com/webhook/quiz-lead-36a69739

@@ -12,7 +12,7 @@
  * El código del usuario (16 caracteres al azar) es lo único que hace falta
  * para ver lo que generó: no devuelve teléfono ni email.
  */
-import { empty, json, readJson, sameOrigin, text, PHONE_RE } from '../util.js';
+import { empty, json, readJson, sameOrigin, text, PHONE_RE, enviarLeadN8n } from '../util.js';
 import { metaEvent, sitePageUrl } from '../meta.js';
 import { generarEnVivo, costo, precio, MODELO_DEFAULT } from './openai.js';
 import { usadas, restantes, topeDiarioAlcanzado, topeIpAlcanzado, gastoProyectado, topeUsd } from './limits.js';
@@ -147,6 +147,19 @@ async function registro(request, env, ctx, url) {
     identificar(env, vidDe(request, body), { origen: 'recurso', nombre, telefono, email, recursoUsuarioId: usuarioId })
   );
 
+  // Copia al bot de WhatsApp por n8n (misma tabla que el quiz).
+  ctx.waitUntil(
+    enviarLeadN8n(env, {
+      source: 'recurso',
+      received_at: new Date().toISOString(),
+      name: nombre,
+      phone: telefono,
+      email,
+      utm,
+      country: request.cf?.country,
+      resume_url: `${url.origin}/recurso/?u=${codigo}`,
+    })
+  );
   // El lead queda en el panel (usuarios + personas + CRM). A Meta, como conversión.
   await metaEvent(env, ctx, request, {
     eventName: 'Lead',
